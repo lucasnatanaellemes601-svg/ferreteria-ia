@@ -1,9 +1,6 @@
 {
   "functions": {
-    "api/procesar.js": { 
-      "maxDuration": 50,
-      "includeFiles": "voces/**"
-    }
+    "api/procesar.js": { "maxDuration": 50 }
   },
   "headers": [
     {

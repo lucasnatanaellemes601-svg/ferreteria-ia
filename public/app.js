@@ -1,6 +1,5 @@
 // public/app.js
-// Frontend del piloto: graba audio + dictado, identifica al vendedor por voz,
-// Enrolamiento de voces, Modo Dual (Manual / Portero), texto manual, CSV y métricas.
+// Frontend del asistente: graba audio, texto manual y modo de escucha continua.
 // Todo lo que viene del servidor o del dictado se pinta con textContent (nunca innerHTML).
 
 import { agregarProductoAlPresupuesto, actualizarDatosCompartidos, crearPresupuestoDesdeIA, iniciarPresupuestos } from "./presupuesto.js";
@@ -15,24 +14,12 @@ const UMBRAL_REVISAR = 0.7;
 const MUESTRA_MINIMA = 30;
 const OBJETIVO = 85;
 
-// Mientras sea true, SIEMPRE hay que confirmar quién atendió. Así se mide la precisión real de la voz.
-// Cuando la voz ya esté validada, pasalo a false (solo pedirá confirmar las dudosas).
-const MODO_PRUEBA_VOZ = true;
-
 const CORTE_AUTO_MS = 25000;   // en Portero, corta y manda cada 25 s como máximo (evita audios enormes)
 const MIN_MANUAL_MS = 1000;    // en manual, ignora toques de menos de 1 s
-const MIN_ENROLAR_MS = 10000;  // el enrolamiento necesita al menos 10 s de voz
+const UMBRAL_VAD = 0.008;
+const PAUSA_VAD_MS = 1700;
 
 const $ = (id) => document.getElementById(id);
-
-// ---------- PALABRAS CLAVE DEL PORTERO ----------
-const PALABRAS_CLAVE = [
-  "no hay", "no tengo", "no me quedan", "se terminó", "falta", "faltó", "sin stock", "agotado", "no quedó",
-  "vendí", "se llevó", "le cobré", "le di", "facturé",
-  "dame", "me das", "tenés", "tienen", "busco", "buscaba", "necesito", "quiero", "llevo", "me llevo", "te pido",
-  "cuánto", "precio", "sale", "vale", "presupuesto", "presupuestame", "cotizame", "cotizacion", "cotizar", "cobrame", "armame", "haceme",
-  "kilo", "metro", "litro", "bolsa", "caja", "paquete", "unidad", "pulgada", "milímetro", "centímetro", "docena", "par", "lata", "pomo",
-];
 
 // ---------- ALMACENAMIENTO ----------
 const store = {
@@ -181,17 +168,14 @@ async function actualizarActividadDelDia({ aviso = true } = {}) {
 
 async function guardarActividadCompartida(entrada, data, origen) {
   const items = (Array.isArray(data.items) ? data.items : []).slice(0, 20).map((item) => {
-    const candidatos = Array.isArray(item.candidatos) ? item.candidatos : [];
-    const mejor = candidatos
-      .filter((candidato) => candidato?.producto_id && Number.isFinite(Number(candidato.similitud)))
-      .sort((a, b) => Number(b.similitud) - Number(a.similitud))[0];
-    const similitud = mejor ? Number(mejor.similitud) : null;
+    const producto = item.producto_catalogo || null;
+    const similitud = producto && Number.isFinite(Number(producto.similitud)) ? Number(producto.similitud) : null;
     return {
-      producto_id: mejor && similitud >= 0.85 ? mejor.producto_id : null,
+      producto_id: producto?.producto_id || null,
       similitud,
       descripcion: [item.producto_estandarizado, item.medida_o_detalle].filter(Boolean).join(" · ").slice(0, 200),
       cantidad: Number(item.cantidad) > 0 ? Number(item.cantidad) : 1,
-      unidad: "",
+      unidad: producto?.unidad || "",
       intencion_ia: item.intencion,
     };
   }).filter((item) => item.descripcion);
@@ -237,29 +221,6 @@ function setEstado(t) { $("estado").textContent = t; }
 // ---------- INYECTAR BOTONES: ENROLAR + MODO DUAL ----------
 const ptt = $("ptt");
 let modoAuto = false;
-let modoEnrolamiento = false;
-
-const divEnrolar = el("div", { style: "text-align: center; margin-bottom: 15px;" },
-  el("button", {
-    type: "button",
-    style: "background: #333; color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 0.9em;",
-    onclick: () => {
-      modoEnrolamiento = !modoEnrolamiento;
-      if (modoEnrolamiento) {
-        autoReiniciar = false;
-        clearTimeout(timerReinicio);
-        detenerGrabacion();
-        modoAuto = false;
-        if ($("switch-modo")) $("switch-modo").checked = false;
-      }
-      setEstado(modoEnrolamiento
-        ? "MODO MUESTRA: mantené apretado y hablá natural por al menos 10 segundos. Al soltar se descarga un audio; no se sube ni se activa solo."
-        : "Modo mostrador normal.");
-      pintarBoton();
-    },
-  }, "👤 Muestra de voz (descarga local)"),
-);
-ptt.parentNode.insertBefore(divEnrolar, ptt);
 
 const toggleDiv = el("div", { style: "display: flex; gap: 15px; justify-content: center; align-items: center; margin-bottom: 25px; padding: 12px; background: rgba(255,255,255,0.03); border-radius: 12px; border: 1px solid #333;" },
   el("span", { style: "color: #bbb; font-weight: bold; font-size: 0.9em;" }, "👆 Modo Manual"),
@@ -269,7 +230,6 @@ const toggleDiv = el("div", { style: "display: flex; gap: 15px; justify-content:
 ptt.parentNode.insertBefore(toggleDiv, ptt);
 
 $("switch-modo").addEventListener("change", (e) => {
-  if (modoEnrolamiento) { e.target.checked = false; alert("Desactivá el modo enrolamiento primero."); return; }
   mantenerGrabacion = false;
   autoReiniciar = false;
   clearTimeout(timerReinicio);
@@ -293,9 +253,15 @@ let mantenerGrabacion = false;
 let autoReiniciar = false;
 let timerReinicio = null;
 let timerCorte = null;
-let timerFinVoz = null;
 let inicioGrabacion = 0;
 let huboVozEnTramo = false;
+let contextoAudio = null;
+let analizadorAudio = null;
+let fuenteAudio = null;
+let silencioAudio = null;
+let frameVAD = 0;
+let nivelAltoDesde = 0;
+let ultimaVoz = 0;
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let reconocedor = SR ? new SR() : null;
@@ -306,8 +272,7 @@ function pintarBoton() {
   ptt.setAttribute("aria-pressed", String(grabando));
   ptt.classList.toggle("grabando", grabando);
   let t;
-  if (modoEnrolamiento) t = grabando ? "🔴 Grabando muestra de voz..." : "🎤 Mantené para grabar 10 segundos";
-  else if (modoAuto) t = grabando || autoReiniciar ? "🔴 Escuchando de fondo (Clic para pausar)" : "🎤 Activar micrófono inteligente";
+  if (modoAuto) t = grabando || autoReiniciar ? "🔴 Escuchando de fondo (Clic para pausar)" : "🎤 Activar micrófono inteligente";
   else t = grabando ? "🔴 Grabando... soltá al terminar" : "Mantené apretado para hablar";
   $("ptt-texto").textContent = t;
 }
@@ -319,20 +284,56 @@ function elegirMime() {
   }
   return "";
 }
-function extensionDe(mime) {
-  if (mime.includes("webm")) return "webm";
-  if (mime.includes("mp4")) return "mp4";
-  if (mime.includes("ogg")) return "ogg";
-  return "audio";
-}
-
 function liberarMicrofono() {
+  pararVAD();
   if (streamMicrofono) {
     for (const track of streamMicrofono.getTracks()) track.stop();
   }
+  try { fuenteAudio?.disconnect(); } catch { /* nada */ }
+  try { analizadorAudio?.disconnect(); } catch { /* nada */ }
+  try { silencioAudio?.disconnect(); } catch { /* nada */ }
+  if (contextoAudio && contextoAudio.state !== "closed") contextoAudio.close().catch(() => {});
+  contextoAudio = null;
+  analizadorAudio = null;
+  fuenteAudio = null;
+  silencioAudio = null;
   streamMicrofono = null;
   mediaRecorder = null;
   mimeGrabacion = "";
+}
+
+function pararVAD() {
+  if (frameVAD) cancelAnimationFrame(frameVAD);
+  frameVAD = 0;
+  nivelAltoDesde = 0;
+}
+
+function iniciarVAD() {
+  pararVAD();
+  if (!analizadorAudio) return;
+  const muestra = new Float32Array(analizadorAudio.fftSize);
+  const medir = () => {
+    if (!modoAuto || !grabando || !analizadorAudio) return;
+    analizadorAudio.getFloatTimeDomainData(muestra);
+    let suma = 0;
+    for (const valor of muestra) suma += valor * valor;
+    const rms = Math.sqrt(suma / muestra.length);
+    const ahora = Date.now();
+
+    if (rms >= UMBRAL_VAD) {
+      if (!nivelAltoDesde) nivelAltoDesde = ahora;
+      ultimaVoz = ahora;
+      if (ahora - nivelAltoDesde >= 180) huboVozEnTramo = true;
+    } else {
+      nivelAltoDesde = 0;
+      if (huboVozEnTramo && ahora - ultimaVoz >= PAUSA_VAD_MS && ahora - inicioGrabacion >= MIN_MANUAL_MS) {
+        detenerGrabacion();
+        return;
+      }
+    }
+    frameVAD = requestAnimationFrame(medir);
+  };
+  frameVAD = requestAnimationFrame(medir);
 }
 
 window.addEventListener("pagehide", () => {
@@ -340,7 +341,6 @@ window.addEventListener("pagehide", () => {
   autoReiniciar = false;
   clearTimeout(timerReinicio);
   clearTimeout(timerCorte);
-  clearTimeout(timerFinVoz);
   if (reconocedor) { try { reconocedor.stop(); } catch { /* nada */ } }
   if (mediaRecorder) {
     mediaRecorder.onstop = null;
@@ -357,7 +357,24 @@ async function inicializarMic() {
   const mime = elegirMime();
   if (mime === null) { setEstado("Este navegador no puede grabar audio."); return false; }
   try {
-    streamMicrofono = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const Contexto = window.AudioContext || window.webkitAudioContext;
+    if (Contexto) {
+      contextoAudio = new Contexto();
+      await contextoAudio.resume().catch(() => {});
+    }
+    streamMicrofono = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    if (contextoAudio) {
+      fuenteAudio = contextoAudio.createMediaStreamSource(streamMicrofono);
+      analizadorAudio = contextoAudio.createAnalyser();
+      analizadorAudio.fftSize = 1024;
+      silencioAudio = contextoAudio.createGain();
+      silencioAudio.gain.value = 0;
+      fuenteAudio.connect(analizadorAudio);
+      analizadorAudio.connect(silencioAudio);
+      silencioAudio.connect(contextoAudio.destination);
+    }
     mimeGrabacion = mime;
     mediaRecorder = mime ? new MediaRecorder(streamMicrofono, { mimeType: mime }) : new MediaRecorder(streamMicrofono);
     if (!mimeGrabacion) mimeGrabacion = mediaRecorder.mimeType || "audio/webm";
@@ -381,27 +398,16 @@ function alTerminarGrabacion() {
   const txt = (textoFinal + textoIntermedio).trim();
   const duracion = Date.now() - inicioGrabacion;
 
-  if (modoEnrolamiento) {
-    if (duracion < MIN_ENROLAR_MS) setEstado("⚠️ La muestra tiene que durar al menos 10 segundos.");
-    else descargarAudioEnrolamiento(audioBlob, extensionDe(mimeGrabacion));
-    return;
-  }
-
   if (!modoAuto) {
     if (duracion < MIN_MANUAL_MS) { setEstado("Muy corto. Mantené apretado mientras hablás."); return; }
     enviarABackend(audioBlob, mimeGrabacion, txt);
     return;
   }
 
-  // Portero: el dictado es un filtro rápido. Si el navegador detectó voz pero
-  // transcribió mal o no devolvió texto, se envía ese tramo para analizarlo igual.
-  if (txt) {
-    const normalizar = (valor) => valor.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-    const min = normalizar(txt);
-    if (huboVozEnTramo || PALABRAS_CLAVE.some((p) => min.includes(normalizar(p))) ) enviarABackend(audioBlob, mimeGrabacion, txt);
-    else registrarDescartado(txt);
-  } else if (huboVozEnTramo && duracion >= MIN_MANUAL_MS && audioBlob.size > 0) {
-    enviarABackend(audioBlob, mimeGrabacion, "");
+  // El detector local de energía decide si hubo voz. La transcripción del
+  // navegador acompaña el audio, pero nunca decide si se envía.
+  if (huboVozEnTramo && duracion >= MIN_MANUAL_MS && audioBlob.size > 0) {
+    enviarABackend(audioBlob, mimeGrabacion, txt);
   }
   if (autoReiniciar) timerReinicio = setTimeout(iniciarGrabacion, 300);
 }
@@ -423,12 +429,11 @@ async function iniciarGrabacion() {
   textoIntermedio = "";
   textoFinal = "";
   huboVozEnTramo = false;
-  clearTimeout(timerFinVoz);
+  ultimaVoz = Date.now();
   inicioGrabacion = Date.now();
   $("transcripcion").textContent = "";
 
-  // En enrolamiento no hace falta transcribir
-  if (reconocedor && !modoEnrolamiento) {
+  if (reconocedor) {
     reconocedor.lang = "es-AR";
     reconocedor.continuous = true;
     reconocedor.interimResults = true;
@@ -442,18 +447,15 @@ async function iniciarGrabacion() {
       textoFinal += tFinal;
       textoIntermedio = tTemp;
       $("transcripcion").textContent = (textoFinal + textoIntermedio).trim();
-
-      // Portero: cuando termina una frase, corta y evalúa
-      if (modoAuto && tFinal.trim() !== "") detenerGrabacion();
+      if (modoAuto && (tFinal.trim() || tTemp.trim())) { huboVozEnTramo = true; ultimaVoz = Date.now(); }
     };
-    reconocedor.onspeechstart = () => { if (modoAuto) huboVozEnTramo = true; };
+    reconocedor.onspeechstart = () => {
+      if (modoAuto) { huboVozEnTramo = true; ultimaVoz = Date.now(); }
+    };
     reconocedor.onspeechend = () => {
       if (!modoAuto || !autoReiniciar || !grabando) return;
       huboVozEnTramo = true;
-      clearTimeout(timerFinVoz);
-      timerFinVoz = setTimeout(() => {
-        if (modoAuto && autoReiniciar && grabando) detenerGrabacion();
-      }, 650);
+      ultimaVoz = Date.now();
     };
     reconocedor.onerror = (ev) => {
       if (!modoAuto || !autoReiniciar || ["aborted", "no-speech"].includes(ev.error)) return;
@@ -471,24 +473,25 @@ async function iniciarGrabacion() {
   try {
     mediaRecorder.start();
   } catch {
-    if (reconocedor && !modoEnrolamiento) { try { reconocedor.stop(); } catch { /* nada */ } }
+    if (reconocedor) { try { reconocedor.stop(); } catch { /* nada */ } }
     liberarMicrofono();
     setEstado("No pude iniciar la grabación de audio.");
     return;
   }
   grabando = true;
+  if (modoAuto) iniciarVAD();
 
   // Portero: corte por tiempo, para no acumular minutos de silencio
   clearTimeout(timerCorte);
   if (modoAuto) timerCorte = setTimeout(() => { if (grabando) detenerGrabacion(); }, CORTE_AUTO_MS);
 
   pintarBoton();
-  setEstado("");
+  setEstado(modoAuto ? "Escucha activa. El audio se procesa al detectar una pausa." : "");
 }
 
 function detenerGrabacion() {
   clearTimeout(timerCorte);
-  clearTimeout(timerFinVoz);
+  pararVAD();
   if (!grabando) {
     if (!finalizandoGrabacion && (!modoAuto || !autoReiniciar)) liberarMicrofono();
     return;
@@ -500,12 +503,12 @@ function detenerGrabacion() {
   } else if (!modoAuto || !autoReiniciar) {
     liberarMicrofono();
   }
-  if (reconocedor && !modoEnrolamiento) { try { reconocedor.stop(); } catch { /* nada */ } }
+  if (reconocedor) { try { reconocedor.stop(); } catch { /* nada */ } }
   pintarBoton();
 }
 
 // ----- EVENTOS DEL BOTÓN -----
-// Manual y enrolamiento: mantener apretado
+// Modo manual: mantener apretado
 ptt.addEventListener("pointerdown", (e) => {
   if (modoAuto || e.button !== 0) return;
   e.preventDefault();
@@ -528,15 +531,11 @@ function alternarAuto() {
     detenerGrabacion();
     pintarBoton();
   } else {
-    if (!reconocedor) {
-      $("switch-modo").checked = false;
-      modoAuto = false;
-      setEstado("El modo automático necesita dictado de voz del navegador. Probá Chrome o Edge; si no, usá modo manual.");
-      pintarBoton();
-      return;
-    }
     autoReiniciar = true;
     iniciarGrabacion();
+    setEstado(reconocedor
+      ? "Escucha activa. El audio se envía cuando detecto una pausa; tocá de nuevo para detener."
+      : "Escucha activa sin transcripción del navegador. El audio se analiza al detectar pausas.");
   }
 }
 ptt.addEventListener("click", (e) => {
@@ -557,22 +556,6 @@ document.addEventListener("keyup", (e) => {
   if (!modoAuto) { mantenerGrabacion = false; detenerGrabacion(); }
   else alternarAuto();
 });
-
-// ---------- ENROLAMIENTO ----------
-function descargarAudioEnrolamiento(blob, ext) {
-  const nombre = (prompt("¡Audio capturado! ¿De qué vendedor es esta voz? (Ej: Marta, Marcos)") || "")
-    .trim()
-    .replace(/[\\/:*?"<>|]/g, "");
-  if (!nombre) { setEstado("Enrolamiento cancelado."); return; }
-
-  const url = URL.createObjectURL(blob);
-  const a = el("a", { href: url, download: `${nombre}.${ext}`, style: "display:none" });
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  setEstado(`Muestra de ${nombre} descargada. Todavía no está activa: un administrador debe agregarla a voces/ y publicar la app. No se guarda en Supabase.`);
-}
 
 // ---------- ENVÍO AL BACKEND ----------
 function blobABase64(blob) {
@@ -602,7 +585,7 @@ async function enviarABackend(blob, mimeType, textoCrudo) {
   }
 
   enCurso++;
-  setEstado(blob ? "Analizando audio y voz con IA…" : "Analizando con IA…");
+  setEstado(blob ? "Analizando audio con IA…" : "Analizando con IA…");
   try {
     const cuerpo = blob
       ? { audioBase64: await blobABase64(blob), mimeType, texto }
@@ -634,11 +617,12 @@ async function enviarABackend(blob, mimeType, textoCrudo) {
     }
     if (!Array.isArray(data.items)) { setEstado("Respuesta inesperada del servidor."); return; }
 
-    const entrada = registrar(texto, data);
+    const textoResultado = blob ? String(data.transcripcion || texto).trim() : texto;
+    const entrada = registrar(textoResultado, data);
     let errorActividad = "";
     if (modoSupabase && (data.items.length || data.solicita_presupuesto === true)) {
       try {
-        await guardarActividadCompartida(entrada, data, blob ? "audio" : "texto");
+      await guardarActividadCompartida(entrada, data, blob ? "audio" : "texto");
       } catch (error) {
         errorActividad = " No se sincronizó la actividad con Supabase; quedó en el historial de esta computadora. Revisá que esté aplicada la migración.";
         const estadoActividad = $("activity-status");
@@ -696,19 +680,6 @@ function marcar(id, valor) {
   render();
 }
 
-// Guarda lo que creyó la IA para poder medir aciertos de voz
-function confirmarEmpleado(id, nombreReal) {
-  const e = log.find((x) => x.id === id);
-  if (!e?.data?.empleado) return;
-  const emp = e.data.empleado;
-  if (emp.ia_original === undefined) emp.ia_original = emp.nombre;
-  emp.nombre = nombreReal;
-  emp.confirmado = true;
-  e.data.requiere_confirmacion = false;
-  guardarLog();
-  render();
-}
-
 const CLASE_INTENCION = { FALTANTE: "i-faltante", VENTA: "i-venta", CONSULTA: "i-consulta" };
 const ETIQUETA_INTENCION = { FALTANTE: "Faltante", VENTA: "Venta", CONSULTA: "Consulta" };
 const COLOR_HABLANTE = { EMPLEADO: "#3b82f6", CLIENTE: "#10b981", DESCONOCIDO: "#6b7280" };
@@ -719,6 +690,21 @@ function pintarItem(it) {
     : null;
   const conf = Number(it.confianza);
   const candidatos = Array.isArray(it.candidatos) ? it.candidatos : [];
+  const producto = it.producto_catalogo;
+  const lineaCatalogo = producto
+    ? [
+        `Catálogo: ${producto.codigo} · ${producto.nombre}`,
+        Number.isFinite(Number(producto.precio_lista1_con_iva))
+          ? `${new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS" }).format(Number(producto.precio_lista1_con_iva))} IVA incluido`
+          : "sin precio de lista",
+        producto.stock_gestion !== null && producto.stock_gestion !== undefined
+          ? `stock ${producto.stock_gestion} ${producto.unidad || "un."}`
+          : "stock no informado",
+        producto.corte_stock_gestion ? `corte ${producto.corte_stock_gestion}` : "",
+      ].filter(Boolean).join(" · ")
+    : candidatos.length
+      ? `Coincidencias para revisar: ${candidatos.slice(0, 3).map((c) => `${c.codigo} ${c.nombre} (${Math.round(Number(c.similitud) * 100)} %)`).join(" · ")}. No completé precio ni stock porque no hay una coincidencia clara.`
+      : "";
 
   return el("li", { class: `item ${CLASE_INTENCION[it.intencion] || ""}` },
     it.hablante
@@ -731,15 +717,13 @@ function pintarItem(it) {
     Number.isFinite(conf) && conf < UMBRAL_REVISAR ? el("span", { class: "revisar" }, "Revisar") : null,
     alt ? el("span", { class: "linea" }, alt) : null,
     Number.isFinite(conf) ? el("span", { class: "linea" }, `Confianza: ${Math.round(conf * 100)} %`) : null,
-    candidatos.length
-      ? el("span", { class: "linea" }, "¿Es alguno de estos? " + candidatos.map((c) => `${c.nombre} (${Math.round(Number(c.similitud) * 100)} %)`).join(" · "))
-      : null,
+    lineaCatalogo ? el("span", { class: "linea" }, lineaCatalogo) : null,
     it.catalogo_error ? el("span", { class: "linea" }, "No pude consultar el catálogo.") : null,
     it.intencion === "CONSULTA"
       ? el("button", {
           type: "button",
           class: "quote-add",
-          onclick: () => agregarProductoAlPresupuesto(it.producto_estandarizado, it.cantidad, it.medida_o_detalle),
+          onclick: () => agregarProductoAlPresupuesto(it.producto_estandarizado, it.cantidad, it.medida_o_detalle, producto?.codigo || ""),
         }, "Agregar al presupuesto")
       : null,
   );
@@ -760,36 +744,10 @@ function pintarEntrada(e) {
     );
   }
 
-  const { empleado, items, requiere_confirmacion, empleados_posibles } = e.data || {};
-  const conVoz = Boolean(empleado && Array.isArray(empleados_posibles)); // solo si la entrada vino con audio
-
-  let btnConfirmacion = null;
-  if (conVoz && (requiere_confirmacion || MODO_PRUEBA_VOZ) && !empleado.confirmado) {
-    const opcionesEmpleado = [
-      { valor: "Desconocido", etiqueta: "No es ninguno / desconocido" },
-      ...empleados_posibles
-        .filter((nombre) => nombre !== "Desconocido")
-        .map((nombre) => ({ valor: nombre, etiqueta: nombre })),
-    ];
-    btnConfirmacion = el("div", { style: "margin-top: 10px; padding: 10px; background: rgba(239,68,68,0.1); border-radius: 8px;" },
-      el("strong", { style: "color: #ef4444; display: block; margin-bottom: 5px;" },
-        requiere_confirmacion ? "⚠️ Voz dudosa. ¿Quién atendió?" : "Confirmá quién atendió (prueba de voz)"),
-      ...opcionesEmpleado.map(({ valor, etiqueta }) =>
-        el("button", { type: "button", onclick: () => confirmarEmpleado(e.id, valor), style: "margin-right: 5px; padding: 5px 10px; cursor: pointer;" }, etiqueta)),
-    );
-  }
-
-  const listaItems = Array.isArray(items) ? items : [];
+  const listaItems = Array.isArray(e.data?.items) ? e.data.items : [];
   return el("article", { class: "card entrada" },
-    el("div", { class: "cabecera" },
-      el("span", {}, hora),
-      conVoz
-        ? el("strong", { style: "color: #f97316;" },
-            `👤 Vendedor: ${empleado.nombre}${empleado.confirmado ? " ✔" : ` (${Math.round(Number(empleado.confianza) * 100)}%)`}`)
-        : null,
-    ),
+    el("div", { class: "cabecera" }, el("span", {}, hora)),
     e.texto ? el("blockquote", {}, e.texto) : null,
-    btnConfirmacion,
     listaItems.length
       ? el("ul", { class: "items" }, listaItems.map(pintarItem))
       : el("p", { class: "vacio" }, "No se detectaron productos."),
@@ -819,13 +777,6 @@ function render() {
     txt = `${bien} de ${evaluadas.length} salieron bien (${pct} %). Objetivo: ${OBJETIVO} %.`;
     if (evaluadas.length < MUESTRA_MINIMA) txt += ` Faltan ${MUESTRA_MINIMA - evaluadas.length} frases.`;
     else txt += pct >= OBJETIVO ? " Objetivo alcanzado." : " Por debajo del objetivo.";
-  }
-
-  // Métrica de voz: solo cuenta las entradas donde confirmaste quién habló
-  const vozEvaluada = log.filter((e) => e.data?.empleado?.confirmado);
-  if (vozEvaluada.length) {
-    const aciertos = vozEvaluada.filter((e) => e.data.empleado.ia_original === e.data.empleado.nombre).length;
-    txt += ` | Aciertos de voz: ${aciertos}/${vozEvaluada.length} (${Math.round((aciertos / vozEvaluada.length) * 100)} %)`;
   }
 
   const st = $("stats");

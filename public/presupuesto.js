@@ -1347,7 +1347,11 @@ export function crearPresupuestoDesdeIA(items = []) {
     const nombre = item.producto_estandarizado.trim();
     const detalle = typeof item.medida_o_detalle === "string" ? item.medida_o_detalle.trim() : "";
     const cantidad = Number(item.cantidad) > 0 ? Number(item.cantidad) : 1;
-    const coincidencia = catalogoCoincidente(nombre, detalle);
+    const codigoSugerido = String(item.producto_catalogo?.codigo || "").trim();
+    const coincidenciaPorCodigo = codigoSugerido
+      ? catalogo.find((producto) => normalizarCodigo(producto.codigo) === normalizarCodigo(codigoSugerido))
+      : null;
+    const coincidencia = coincidenciaPorCodigo || catalogoCoincidente(nombre, detalle);
     if (coincidencia) encontrados++;
     const tieneNeto = coincidencia && Number.isFinite(coincidencia.precioNeto) && IVA_PERMITIDOS.includes(coincidencia.iva);
     const tieneGestion = coincidencia && Number.isFinite(coincidencia.precioLista1ConIva);
@@ -1378,9 +1382,12 @@ export function crearPresupuestoDesdeIA(items = []) {
   return true;
 }
 
-export function agregarProductoAlPresupuesto(nombre, cantidad = 1, detalle = "") {
+export function agregarProductoAlPresupuesto(nombre, cantidad = 1, detalle = "", codigo = "") {
   if (!$("presupuestos")) return;
-  const coincidencia = catalogoCoincidente(nombre, detalle);
+  const coincidenciaPorCodigo = codigo
+    ? catalogo.find((producto) => normalizarCodigo(producto.codigo) === normalizarCodigo(codigo))
+    : null;
+  const coincidencia = coincidenciaPorCodigo || catalogoCoincidente(nombre, detalle);
   const descripcion = coincidencia?.descripcion || [nombre, detalle].filter(Boolean).join(" - ").trim();
   if (!descripcion) return;
   $("presupuestos").open = true;

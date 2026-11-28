@@ -5,8 +5,8 @@ Herramienta de mostrador. El vendedor mantiene apretado un botón (**push-to-tal
 productos clasificados como **faltante**, **venta** o **consulta**. El vendedor revisa; la IA nunca
 toca stock ni precios por su cuenta.
 
-> Estado: piloto de mostrador con conexión opcional a Supabase para usuarios, catálogo y presupuestos.
-> No registra ventas ni modifica stock; la integración con Gestión sigue pendiente.
+> Estado: aplicación de mostrador con actividad, catálogo y presupuestos compartidos por Supabase.
+> La app no modifica el stock ni consulta Gestión en vivo; los datos de inventario vienen del último archivo importado.
 
 ## Qué hay en la carpeta
 
@@ -19,7 +19,7 @@ ferreteria-ia/
 │  ├─ presupuesto.css     Estilos de pantalla e impresión
 │  └─ assets/ferrmel-logo.png Logo usado en el presupuesto
 ├─ api/
-│  └─ procesar.js         Función serverless: Gemini + validación (+ catálogo en la Fase 2)
+│  └─ procesar.js         Función serverless: Gemini + validación + búsqueda del catálogo
 ├─ lib/
 │  ├─ prompt.js           Prompt de sistema con jerga ferretera y ejemplos
 │  ├─ schema.js           Esquema de salida de Gemini + validación con Zod
@@ -30,7 +30,9 @@ ferreteria-ia/
 ├─ supabase/
 │  ├─ schema.sql          Esquema base de Supabase.
 │  └─ migrations/
-│     └─ 20261127_app_sync.sql  Sincronización del catálogo y presupuestos.
+│     ├─ 20261127_app_sync.sql  Sincronización del catálogo y presupuestos.
+│     ├─ 20261128_actividad_mostrador.sql  Actividad compartida del equipo.
+│     └─ 20261128143000_catalogo_mostrador.sql  Búsqueda con stock y precio.
 ├─ .cursor/rules/
 │  └─ ferreteria.mdc      Contexto fijo para Cursor
 ├─ .env.example           Variables de entorno (copiar a .env.local)
@@ -84,8 +86,9 @@ vercel link               # crea el proyecto en Vercel
 npm run dev               # abre http://localhost:3000
 ```
 
-Usá **Chrome o Edge**. La primera vez pide el PIN y el permiso del micrófono. Si no tenés micrófono a
-mano, abrí "Escribir en lugar de hablar" y pegá frases de prueba.
+Usá **Chrome o Edge**. La primera vez pide el PIN o el inicio de sesión, y el permiso del micrófono.
+El modo manual graba mientras mantenés apretado. El modo inteligente escucha hasta detectar una pausa,
+envía el tramo de voz y vuelve a escuchar. Si no tenés micrófono, abrí "Escribir en lugar de hablar".
 
 **5. Subilo a GitHub y a Vercel:**
 
@@ -103,8 +106,9 @@ En Vercel: *Add New → Project → importá el repo* y cargá las mismas variab
    frase, alternativas rechazadas, nombres mal dichos, charla sin interés.
 2. En cada resultado tocá **✔ Sí** o **✘ No**. Tocar de nuevo deshace.
 3. El panel "Medición del piloto" muestra el porcentaje. **Objetivo: 85 % o más.**
-4. **Descargar CSV** guarda todo (frase, resultado de la IA, veredicto) para analizar los errores y
-   mejorar `lib/prompt.js`. Los datos viven solo en el navegador: si borrás los datos del sitio, se pierden.
+4. **Descargar CSV** guarda el historial de esta computadora (frase, resultado de la IA, veredicto) para
+   analizar errores y mejorar `lib/prompt.js`. Con Supabase, la actividad del mostrador además se comparte
+   con el equipo.
 
 Si el porcentaje es bajo por culpa del *dictado* (no de la IA), probá Groq/Whisper antes de seguir.
 Si es bajo por culpa de la *interpretación*, agregá ejemplos reales al prompt.
@@ -117,10 +121,11 @@ existencias. El botón **Actualizar datos** trae cambios de catálogo y presupue
 computadora. Los borradores abiertos se guardan automáticamente; evitá editar el mismo borrador a la vez
 desde dos computadoras porque gana el último guardado.
 
-El proyecto ya tiene aplicado `supabase/schema.sql`. Para habilitar la sincronización, falta ejecutar
-una vez el SQL de `supabase/migrations/20261127_app_sync.sql` desde *Supabase → SQL Editor → New query*.
-Esta migración agrega el contenido completo del borrador y habilita que cualquier persona autenticada del
-equipo pueda continuar un presupuesto en estado borrador.
+Aplicá en *Supabase → SQL Editor → New query* las migraciones que todavía no estén instaladas: primero
+`20261127_app_sync.sql`, después `20261128_actividad_mostrador.sql` y por último
+`20261128143000_catalogo_mostrador.sql`. La primera habilita presupuestos y reemplazo del catálogo; las
+siguientes habilitan actividad compartida y búsqueda con precio/stock. No vuelvas a ejecutar
+`supabase/schema.sql` sobre una base ya en uso.
 
 Después:
 
@@ -142,19 +147,16 @@ La clave `anon`/publishable es pública y está protegida por las políticas RLS
 app muestra el login de Supabase y deja de pedir el PIN. La sincronización funciona después de desplegar
 el código; los cambios locales todavía no están publicados en Vercel.
 
-Para compartir el catálogo de 6.449 artículos que ya está guardado en una computadora, iniciá sesión con
-el administrador en esa misma computadora y tocá **Compartir catálogo guardado**. Los vendedores podrán
-consultar el catálogo y guardar presupuestos, pero solo el administrador puede importar, editar o eliminar
-productos.
+El administrador puede importar el CSV exportado desde Gestión con el control **Importar catálogo**. La
+carga queda en Supabase, así que no hay que volver a cargar el mismo archivo desde cada computadora.
 
 ## Seguridad y privacidad
 
 - **El endpoint nunca queda abierto.** Sin `APP_PIN` (o sin sesión de Supabase) responde error; nunca
   sirve "por defecto".
-- **Avisá claramente antes de usar el audio.** El modo manual graba mientras se mantiene apretado el
-  botón. El modo Portero puede escuchar en tramos mientras está activo. El navegador procesa el dictado;
-  además, la app envía el audio completo y las muestras de voz de `voces/` a Gemini para analizarlo e
-  identificar al vendedor. Explicá este flujo al personal antes de usarlo.
+- **Avisá claramente antes de usar el audio.** El audio de mostrador se envía a Gemini para procesar la
+  conversación. La aplicación guarda la transcripción y la actividad en Supabase, asociadas a la cuenta que
+  inició sesión; no guarda el archivo de audio ni identifica al personal por la voz.
 - **Plan gratuito de Gemini:** revisá los términos vigentes. En el nivel gratuito Google puede usar el
   contenido enviado para mejorar sus productos. Si no querés eso, pasá a un plan pago.
 - El PIN se usa solo en modo piloto sin Supabase. Al configurar ambas variables de Supabase, se exige login y el PIN deja de usarse.
@@ -174,5 +176,5 @@ productos.
 | "PIN incorrecto" | No coincide con `APP_PIN`. Tocá "Cambiar PIN" |
 | "Login requerido" | Supabase está activado; iniciá sesión con un usuario creado en Authentication → Users |
 | "La IA no respondió" | Nombre de modelo en `GEMINI_MODEL` que ya no existe o está caído |
-| El botón no escucha | Permiso de micrófono bloqueado, o navegador sin Web Speech (usá Chrome/Edge) |
+| El botón no escucha | Revisá el permiso del micrófono y usá Chrome o Edge. El modo automático necesita detección de audio del navegador. |
 | Funciona local pero no en Vercel | Variables de entorno sin cargar en Vercel, o sin redesplegar después de cargarlas |
