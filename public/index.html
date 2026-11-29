@@ -104,7 +104,7 @@
 <body>
   <header>
     <h1>Asistente de mostrador</h1>
-    <p class="sub">Modo manual: mantené apretado mientras hablás. Modo inteligente: tocá una vez para escuchar y otra para pausar; analiza el audio al detectar una pausa.</p>
+    <p class="sub">Modo manual: mantené apretado mientras hablás; envía el audio a Gemini. Modo inteligente: tocá para activar o pausar. El navegador transcribe y la app manda a Gemini solo texto que parezca una venta, consulta de producto o presupuesto. Si no puede transcribir, no manda nada.</p>
   </header>
 
   <main id="auth-main" hidden>
@@ -313,7 +313,7 @@
   </main>
 
   <footer>
-    El audio se envía a Gemini para analizar la conversación. Se guarda en Supabase el texto reconocido y la actividad, asociados a la cuenta iniciada; el archivo de audio no se guarda. La app no identifica vendedores por su voz.
+    En modo inteligente, la app no envía ni guarda audio: conserva la transcripción en memoria unos segundos y la manda a Gemini solo si detecta un producto junto con señales de venta, consulta o presupuesto. El reconocimiento del navegador puede procesar audio con su proveedor. El modo manual sí envía audio a Gemini. Supabase guarda el texto y la actividad detectada, asociados a la cuenta; la app no identifica vendedores por su voz.
   </footer>
 
   <script type="module" src="app.js"></script>

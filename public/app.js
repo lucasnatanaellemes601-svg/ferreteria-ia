@@ -2,7 +2,7 @@
 // Frontend del asistente: graba audio, texto manual y modo de escucha continua.
 // Todo lo que viene del servidor o del dictado se pinta con textContent (nunca innerHTML).
 
-import { agregarProductoAlPresupuesto, actualizarDatosCompartidos, crearPresupuestoDesdeIA, iniciarPresupuestos } from "./presupuesto.js";
+import { agregarProductoAlPresupuesto, actualizarDatosCompartidos, crearPresupuestoDesdeIA, iniciarPresupuestos, mencionaProductoCatalogo } from "./presupuesto.js";
 import { supabase } from "./supabase.js";
 
 const API = "/api/procesar";
@@ -14,8 +14,10 @@ const UMBRAL_REVISAR = 0.7;
 const MUESTRA_MINIMA = 30;
 const OBJETIVO = 85;
 
-const CORTE_AUTO_MS = 25000;   // en Portero, corta y manda cada 25 s como máximo (evita audios enormes)
+const CORTE_AUTO_MS = 25000;   // reinicia la captura automática periódicamente
 const MIN_MANUAL_MS = 1000;    // en manual, ignora toques de menos de 1 s
+const ESPERA_FILTRO_AUTO_MS = 4500;
+const MAX_TEXTO_AUTO = 450;
 const UMBRAL_VAD = 0.008;
 const PAUSA_VAD_MS = 1700;
 
@@ -262,11 +264,70 @@ let silencioAudio = null;
 let frameVAD = 0;
 let nivelAltoDesde = 0;
 let ultimaVoz = 0;
+let modoAutoEnTramo = false;
+let timerFiltroAuto = null;
+let textosPendientesAuto = [];
+let descartarTramoAuto = false;
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let reconocedor = SR ? new SR() : null;
 let textoIntermedio = "";
 let textoFinal = "";
+
+const PRODUCTOS_FERRETERIA = /\b(?:clav\w*|tarug\w*|tornill\w*|bulon\w*|tuerc\w*|arandel\w*|mader\w*|tabl\w*|mall\w*|sima|mech\w*|broc\w*|taladr\w*|amolador\w*|discos?|cement\w*|arena|piedr\w*|ladrill\w*|column\w*|hierro|varill\w*|cañ\w*|cano\w*|tub\w*|termic\w*|disyunt\w*|cabl\w*|enchuf\w*|tomacorrient\w*|lampar\w*|foc\w*|cint\w*|teflon|sellador\w*|silicon\w*|poxipol|poxiran|pintur\w*|barniz\w*|lij\w*|rodill\w*|pincel\w*|cerradur\w*|bisagr\w*|candad\w*|grifer\w*|canill\w*|flexibl\w*|manguer\w*|martill\w*|pinz\w*|sierr\w*|palas?|picos?|chap\w*|perfil\w*|alambre\w*|abrazader\w*|electrod\w*|adhesiv\w*|pegament\w*|pegapis\w*|ceramic\w*|porcelanat\w*|herramient\w*|plac\w*|machimbre|pvc|bomb\w*|inodor\w*|lavatori\w*|termofusion\w*|conector\w*|repuest\w*)\b/;
+const ACCIONES_COMERCIALES = /\b(?:presupuest\w*|cotiz\w*|consult\w*|pregunt\w*|averigu\w*|precio\w*|cuanto\s+(?:sale|cuesta|vale)|a\s+como|a\s+cuanto|me\s+(?:(?:puede|puedes|podes|podria|podrias)\s+)?vend\w*|venderme|me\s+(?:das|llevo|queda\w*|consegu\w*)|vendeme|dame|llevame|compr\w*|necesito|busco|quiero|tenes|tienen|tiene|hay|stock|disponib\w*|qued\w*|no\s+(?:hay|tenemos|me\s+queda\w*)|ofrec\w*|alternativa\w*|reserv\w*|apart\w*|pasame|agregame|anotame)\b/;
+
+function pareceActividadComercial(texto) {
+  const normalizado = String(texto || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const mencionaProducto = PRODUCTOS_FERRETERIA.test(normalizado) || mencionaProductoCatalogo(normalizado);
+  return mencionaProducto && ACCIONES_COMERCIALES.test(normalizado);
+}
+
+function vaciarFiltroAuto() {
+  clearTimeout(timerFiltroAuto);
+  timerFiltroAuto = null;
+  textosPendientesAuto = [];
+}
+
+async function procesarTextoAutoPendiente() {
+  clearTimeout(timerFiltroAuto);
+  timerFiltroAuto = null;
+  const texto = textosPendientesAuto.join(" ").replace(/\s+/g, " ").trim();
+  textosPendientesAuto = [];
+
+  if (!texto) {
+    setEstado("No pude transcribir este tramo. No se envió a Gemini; probá el modo manual o escribilo abajo.");
+    return;
+  }
+  if (!pareceActividadComercial(texto)) {
+    setEstado("Tramo omitido: no detecté un producto con una señal de venta, consulta o presupuesto. No se envió a Gemini.");
+    return;
+  }
+
+  setEstado("Detecté una posible actividad de mostrador. Enviando solo el texto reconocido a Gemini…");
+  await enviarABackend(null, null, texto, "audio");
+}
+
+function encolarTextoAuto(texto) {
+  const fragmento = String(texto || "").replace(/\s+/g, " ").trim();
+  if (fragmento) textosPendientesAuto.push(fragmento);
+  clearTimeout(timerFiltroAuto);
+
+  if (textosPendientesAuto.join(" ").length >= MAX_TEXTO_AUTO) {
+    void procesarTextoAutoPendiente();
+    return;
+  }
+  if (!autoReiniciar) {
+    void procesarTextoAutoPendiente();
+    return;
+  }
+
+  timerFiltroAuto = setTimeout(() => { void procesarTextoAutoPendiente(); }, ESPERA_FILTRO_AUTO_MS);
+  setEstado("Escucha activa. Espero unos segundos para filtrar la charla; a Gemini solo mando texto si parece una consulta, venta o presupuesto de productos.");
+}
 
 function pintarBoton() {
   ptt.setAttribute("aria-pressed", String(grabando));
@@ -341,6 +402,7 @@ window.addEventListener("pagehide", () => {
   autoReiniciar = false;
   clearTimeout(timerReinicio);
   clearTimeout(timerCorte);
+  vaciarFiltroAuto();
   if (reconocedor) { try { reconocedor.stop(); } catch { /* nada */ } }
   if (mediaRecorder) {
     mediaRecorder.onstop = null;
@@ -379,11 +441,15 @@ async function inicializarMic() {
     mediaRecorder = mime ? new MediaRecorder(streamMicrofono, { mimeType: mime }) : new MediaRecorder(streamMicrofono);
     if (!mimeGrabacion) mimeGrabacion = mediaRecorder.mimeType || "audio/webm";
 
-    mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.push(e.data); };
-    mediaRecorder.onstop = () => {
+    mediaRecorder.ondataavailable = (e) => {
+      if (!modoAutoEnTramo && e.data.size > 0) audioChunks.push(e.data);
+    };
+    mediaRecorder.onstop = async () => {
+      // SpeechRecognition puede entregar el último resultado después del stop del recorder.
+      if (modoAutoEnTramo) await new Promise((resolve) => setTimeout(resolve, 400));
       finalizandoGrabacion = false;
       try { alTerminarGrabacion(); }
-      finally { if (!modoAuto || !autoReiniciar) liberarMicrofono(); }
+      finally { if (!modoAutoEnTramo || !autoReiniciar) liberarMicrofono(); }
     };
     return true;
   } catch {
@@ -394,26 +460,35 @@ async function inicializarMic() {
 }
 
 function alTerminarGrabacion() {
-  const audioBlob = new Blob(audioChunks, { type: mimeGrabacion });
   const txt = (textoFinal + textoIntermedio).trim();
   const duracion = Date.now() - inicioGrabacion;
 
-  if (!modoAuto) {
+  if (!modoAutoEnTramo) {
+    const audioBlob = new Blob(audioChunks, { type: mimeGrabacion });
     if (duracion < MIN_MANUAL_MS) { setEstado("Muy corto. Mantené apretado mientras hablás."); return; }
     enviarABackend(audioBlob, mimeGrabacion, txt);
     return;
   }
 
-  // El detector local de energía decide si hubo voz. La transcripción del
-  // navegador acompaña el audio, pero nunca decide si se envía.
-  if (huboVozEnTramo && duracion >= MIN_MANUAL_MS && audioBlob.size > 0) {
-    enviarABackend(audioBlob, mimeGrabacion, txt);
+  if (descartarTramoAuto) {
+    descartarTramoAuto = false;
+    setEstado("Pausé la escucha automática. No envié el audio a Gemini.");
+    return;
   }
+
+  // En modo inteligente no retenemos el audio: juntamos solo la transcripción
+  // unos segundos y la filtramos antes de llamar a Gemini.
+  if (huboVozEnTramo && duracion >= MIN_MANUAL_MS) encolarTextoAuto(txt);
+  else if (!autoReiniciar && textosPendientesAuto.length) void procesarTextoAutoPendiente();
   if (autoReiniciar) timerReinicio = setTimeout(iniciarGrabacion, 300);
 }
 
 async function iniciarGrabacion() {
   if (grabando || finalizandoGrabacion) return;
+  if (modoAuto && !reconocedor) {
+    setEstado("Este navegador no ofrece transcripción para filtrar el modo inteligente. Usá el modo manual o escribí el pedido.");
+    return;
+  }
   if (modoSupabase && !supabase.hasSession()) { mostrarLogin(); setEstado("Primero iniciá sesión."); return; }
   if (!modoSupabase && !pin) { mostrarPin(); setEstado("Primero ingresá el PIN."); return; }
 
@@ -425,6 +500,8 @@ async function iniciarGrabacion() {
   }
   if (mediaRecorder.state !== "inactive") return; // todavía cerrando la grabación anterior
 
+  modoAutoEnTramo = modoAuto;
+  descartarTramoAuto = false;
   audioChunks = [];
   textoIntermedio = "";
   textoFinal = "";
@@ -447,24 +524,30 @@ async function iniciarGrabacion() {
       textoFinal += tFinal;
       textoIntermedio = tTemp;
       $("transcripcion").textContent = (textoFinal + textoIntermedio).trim();
-      if (modoAuto && (tFinal.trim() || tTemp.trim())) { huboVozEnTramo = true; ultimaVoz = Date.now(); }
+      if (modoAutoEnTramo && (tFinal.trim() || tTemp.trim())) { huboVozEnTramo = true; ultimaVoz = Date.now(); }
     };
     reconocedor.onspeechstart = () => {
-      if (modoAuto) { huboVozEnTramo = true; ultimaVoz = Date.now(); }
+      if (modoAutoEnTramo) { huboVozEnTramo = true; ultimaVoz = Date.now(); }
     };
     reconocedor.onspeechend = () => {
-      if (!modoAuto || !autoReiniciar || !grabando) return;
+      if (!modoAutoEnTramo || !autoReiniciar || !grabando) return;
       huboVozEnTramo = true;
       ultimaVoz = Date.now();
     };
     reconocedor.onerror = (ev) => {
-      if (!modoAuto || !autoReiniciar || ["aborted", "no-speech"].includes(ev.error)) return;
+      if (!modoAutoEnTramo || !autoReiniciar || ["aborted", "no-speech"].includes(ev.error)) return;
       const motivo = ev.error === "not-allowed" || ev.error === "service-not-allowed"
         ? "El navegador bloqueó el dictado; revisá los permisos del micrófono."
         : ev.error === "network"
           ? "El dictado automático perdió conexión; revisá internet."
           : `El dictado automático falló (${ev.error}).`;
-      setEstado(`${motivo} Si detectó habla, voy a enviar el audio para analizarlo igualmente.`);
+      autoReiniciar = false;
+      clearTimeout(timerReinicio);
+      vaciarFiltroAuto();
+      descartarTramoAuto = grabando;
+      detenerGrabacion();
+      pintarBoton();
+      setEstado(`${motivo} Pausé el modo inteligente para no enviar audio sin filtro.`);
     };
     try { reconocedor.start(); }
     catch { setTimeout(() => { try { reconocedor.start(); } catch { /* nada */ } }, 300); }
@@ -486,7 +569,7 @@ async function iniciarGrabacion() {
   if (modoAuto) timerCorte = setTimeout(() => { if (grabando) detenerGrabacion(); }, CORTE_AUTO_MS);
 
   pintarBoton();
-  setEstado(modoAuto ? "Escucha activa. El audio se procesa al detectar una pausa." : "");
+  setEstado(modoAuto ? "Escucha activa. El texto queda unos segundos en el navegador; el audio no se manda a Gemini." : "");
 }
 
 function detenerGrabacion() {
@@ -531,11 +614,13 @@ function alternarAuto() {
     detenerGrabacion();
     pintarBoton();
   } else {
+    if (!reconocedor) {
+      setEstado("Este navegador no ofrece transcripción para filtrar el modo inteligente. Usá el modo manual o escribí el pedido.");
+      return;
+    }
     autoReiniciar = true;
     iniciarGrabacion();
-    setEstado(reconocedor
-      ? "Escucha activa. El audio se envía cuando detecto una pausa; tocá de nuevo para detener."
-      : "Escucha activa sin transcripción del navegador. El audio se analiza al detectar pausas.");
+    setEstado("Escucha activa. El audio no se manda a Gemini; filtro la transcripción y envío solo texto de posibles ventas, consultas o presupuestos.");
   }
 }
 ptt.addEventListener("click", (e) => {
@@ -568,7 +653,7 @@ function blobABase64(blob) {
 }
 
 // blob = null → solo texto (formulario manual)
-async function enviarABackend(blob, mimeType, textoCrudo) {
+async function enviarABackend(blob, mimeType, textoCrudo, origenEntrada = null) {
   const texto = String(textoCrudo || "").replace(/\s+/g, " ").trim();
   if (!blob && texto.length < 2) return;
   if (modoSupabase && !supabase.hasSession()) {
@@ -622,7 +707,7 @@ async function enviarABackend(blob, mimeType, textoCrudo) {
     let errorActividad = "";
     if (modoSupabase && (data.items.length || data.solicita_presupuesto === true)) {
       try {
-      await guardarActividadCompartida(entrada, data, blob ? "audio" : "texto");
+      await guardarActividadCompartida(entrada, data, origenEntrada || (blob ? "audio" : "texto"));
       } catch (error) {
         errorActividad = " No se sincronizó la actividad con Supabase; quedó en el historial de esta computadora. Revisá que esté aplicada la migración.";
         const estadoActividad = $("activity-status");

@@ -423,6 +423,38 @@ function normalizarClave(valor) {
     .trim();
 }
 
+const PALABRAS_GENERALES_CATALOGO = new Set([
+  "como", "para", "con", "sin", "desde", "hasta", "sobre", "entre", "esta", "este", "estos", "estas",
+  "producto", "productos", "articulo", "articulos", "ferreteria", "unidad", "unidades", "caja", "cajas",
+  "pack", "metro", "metros", "color", "blanco", "blanca", "negro", "negra", "rojo", "roja", "azul",
+  "grande", "chico", "chica", "largo", "larga", "corto", "corta", "marca", "linea", "modelo", "tipo",
+]);
+let catalogoLexicoFuente = null;
+let catalogoLexico = new Set();
+
+function obtenerLexicoCatalogo() {
+  if (catalogoLexicoFuente === catalogo) return catalogoLexico;
+  catalogoLexicoFuente = catalogo;
+  catalogoLexico = new Set();
+  for (const producto of catalogo) {
+    const codigo = normalizarCodigo(producto.codigo);
+    if (/^\d{4,}$/.test(codigo)) catalogoLexico.add(codigo);
+    for (const palabra of normalizarClave(`${producto.descripcion || ""} ${producto.alias || ""}`).split(" ")) {
+      if (palabra.length >= 4 && !PALABRAS_GENERALES_CATALOGO.has(palabra)) catalogoLexico.add(palabra);
+    }
+  }
+  return catalogoLexico;
+}
+
+// Señal de prefiltrado sin llamar a Gemini: busca términos distintivos del
+// catálogo compartido. La decisión final sobre los artículos sigue en el servidor.
+export function mencionaProductoCatalogo(texto) {
+  const palabras = normalizarClave(texto).split(" ").filter(Boolean);
+  if (!palabras.length || !catalogo.length) return false;
+  const vocabulario = obtenerLexicoCatalogo();
+  return palabras.some((palabra) => vocabulario.has(palabra));
+}
+
 function normalizarCodigo(valor) {
   return normalizarClave(valor).replace(/\s+/g, "");
 }
