@@ -4,6 +4,7 @@
 
 import { agregarProductoAlPresupuesto, actualizarDatosCompartidos, crearPresupuestoDesdeIA, iniciarPresupuestos, mencionaProductoCatalogo } from "./presupuesto.js";
 import { supabase } from "./supabase.js";
+import { biometriaVendedores } from "./biometria.js";
 
 const API = "/api/procesar";
 const LS_PIN = "ferreteria_pin";
@@ -64,29 +65,175 @@ function etiquetaEstadoActividad(estado) {
   })[estado] || "Actividad";
 }
 
+const formatoPesos = new Intl.NumberFormat("es-AR", {
+  style: "currency", currency: "ARS", maximumFractionDigits: 2,
+});
+
+function precioARS(valor) {
+  const texto = String(valor ?? "").trim().replace(/\s/g, "").replace(/[^\d,.-]/g, "");
+  if (!texto) return NaN;
+  let normalizado = texto;
+  if (normalizado.includes(",") && normalizado.includes(".")) {
+    normalizado = normalizado.replace(/\./g, "").replace(",", ".");
+  } else if (normalizado.includes(",")) {
+    normalizado = normalizado.replace(",", ".");
+  } else if (/^-?\d{1,3}(\.\d{3})+$/.test(normalizado)) {
+    normalizado = normalizado.replace(/\./g, "");
+  }
+  return Number(normalizado);
+}
+
+async function confirmarVentaActividad(item, { completarImporte = false } = {}) {
+  const sugerido = Number(item.precio_snapshot);
+  const inicial = Number.isFinite(sugerido) && sugerido > 0 ? String(sugerido) : "";
+  const unitario = await pedirPrecioVenta(item, inicial, completarImporte);
+  if (unitario === null) return;
+
+  const estado = $("activity-status");
+  if (estado) estado.textContent = "Guardando la venta confirmada…";
+  try {
+    const resultado = await supabase.confirmActivitySaleItem(item.id, unitario);
+    await actualizarActividadDelDia({ aviso: false });
+    if (estado) {
+      const total = Number(resultado?.total);
+      estado.textContent = Number.isFinite(total)
+        ? `${completarImporte ? "Importe completado" : "Venta guardada"}: ${formatoPesos.format(total)}. Se atribuyó al vendedor que atendió; el stock no cambió.`
+        : "Venta guardada y compartida con el equipo.";
+    }
+  } catch (error) {
+    if (estado) estado.textContent = `No pude confirmar la venta: ${error?.message || "error de conexión"}`;
+  }
+}
+
+function pedirPrecioVenta(item, inicial, completarImporte) {
+  const dialogo = $("sale-confirm-dialog");
+  const formulario = $("sale-confirm-form");
+  const campo = $("sale-unit-price");
+  const error = $("sale-confirm-error");
+  if (!dialogo?.showModal || dialogo.open) return Promise.resolve(null);
+
+  $("sale-confirm-title").textContent = completarImporte ? "Completar importe" : "Confirmar venta";
+  $("sale-confirm-product").textContent = `${item.descripcion_snapshot} · cantidad ${item.cantidad} ${item.unidad || "un."}`;
+  $("sale-confirm-help").textContent = inicial
+    ? `Precio de catálogo de referencia: ${formatoPesos.format(Number(inicial))}. Ingresá el precio final efectivamente cobrado por unidad, con impuestos incluidos si corresponden.`
+    : "Ingresá el precio final efectivamente cobrado por unidad, con impuestos incluidos si corresponden.";
+  campo.value = inicial;
+  error.textContent = "";
+
+  return new Promise((resolve) => {
+    let unitario = null;
+    formulario.onsubmit = (event) => {
+      event.preventDefault();
+      const valor = precioARS(campo.value);
+      if (!Number.isFinite(valor) || valor <= 0) {
+        error.textContent = "Ingresá un precio final mayor que cero. La venta sigue pendiente.";
+        campo.focus();
+        return;
+      }
+      unitario = valor;
+      dialogo.close("confirm");
+    };
+    $("sale-confirm-cancel").onclick = () => dialogo.close("cancel");
+    dialogo.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      dialogo.close("cancel");
+    }, { once: true });
+    dialogo.addEventListener("close", () => {
+      resolve(dialogo.returnValue === "confirm" ? unitario : null);
+    }, { once: true });
+    dialogo.showModal();
+    campo.focus();
+  });
+}
+
 function renderActividadDia() {
   const resumen = $("activity-summary");
   const lista = $("activity-list");
+  const resumenVendedores = $("activity-seller-summary");
   if (!resumen || !lista) return;
   resumen.replaceChildren();
   lista.replaceChildren();
+  if (resumenVendedores) {
+    resumenVendedores.replaceChildren();
+    resumenVendedores.hidden = perfilActual?.rol !== "admin";
+  }
 
   if (!modoSupabase) {
     lista.append(el("p", { class: "vacio" }, "El modo piloto guarda datos solo en esta computadora. Al conectar Supabase y aplicar la migración, esta actividad se va a compartir entre vendedores."));
     return;
   }
-  const items = actividadesHoy.flatMap((actividad) => actividad.detalle_actividades_mostrador || []);
+  const items = actividadesHoy.flatMap((actividad) =>
+    (actividad.detalle_actividades_mostrador || []).map((item) => ({
+      ...item,
+      actividad_id: actividad.id,
+      vendedor_id: actividad.vendedor_voz_id || actividad.vendedor_id,
+      vendedor_nombre: actividad.vendedor_voz_nombre || actividad.vendedor_nombre,
+      atribucion_voz: Boolean(actividad.vendedor_voz_id),
+    })),
+  );
+  const itemsVendidos = items.filter((item) => item.estado === "venta_confirmada");
+  const itemsFaltantes = items.filter((item) => item.estado === "faltante_confirmado");
+  const totalVendido = itemsVendidos.reduce((total, item) => total + (Number(item.total_venta_confirmado) || 0), 0);
+  const actividadesConVenta = new Set(itemsVendidos.map((item) => item.actividad_id));
+  const actividadesConFaltante = new Set(itemsFaltantes.map((item) => item.actividad_id));
   const conteos = [
     ["consultas", items.filter((item) => item.estado === "consulta").length],
     ["presupuestos", actividadesHoy.filter((actividad) => actividad.solicita_presupuesto).length],
     ["disponibilidad", items.filter((item) => item.estado === "disponible_confirmado").length],
-    ["ventas confirmadas", items.filter((item) => item.estado === "venta_confirmada").length],
+    ["atenciones con venta", actividadesConVenta.size],
+    ["atenciones con faltante", actividadesConFaltante.size],
+    ["importe confirmado", formatoPesos.format(totalVendido)],
+    ["renglones vendidos", itemsVendidos.length],
     ["faltantes confirmados", items.filter((item) => item.estado === "faltante_confirmado").length],
     ["pendientes de confirmar", items.filter((item) => ["venta_pendiente", "faltante_pendiente"].includes(item.estado)).length],
+    ["ventas sin importe", itemsVendidos.filter((item) => item.total_venta_confirmado == null || !Number.isFinite(Number(item.total_venta_confirmado))).length],
   ];
   resumen.replaceChildren(...conteos.map(([label, cantidad]) =>
     el("div", { class: "activity-count" }, el("strong", {}, String(cantidad)), el("span", {}, label)),
   ));
+
+  if (resumenVendedores && perfilActual?.rol === "admin") {
+    const vendedores = new Map();
+    const obtenerVendedor = (id, nombre) => {
+      if (!vendedores.has(id)) vendedores.set(id, {
+        nombre: nombre || "Vendedor sin nombre",
+        importe: 0,
+        renglonesVendidos: 0,
+        faltantes: 0,
+        atenciones: new Set(),
+        atencionesConVenta: new Set(),
+      });
+      return vendedores.get(id);
+    };
+    for (const actividad of actividadesHoy) {
+      const fila = obtenerVendedor(
+        actividad.vendedor_voz_id || actividad.vendedor_id || "sin-vendedor",
+        actividad.vendedor_voz_nombre || actividad.vendedor_nombre,
+      );
+      fila.atenciones.add(actividad.id);
+    }
+    for (const item of items) {
+      const fila = obtenerVendedor(item.vendedor_id || "sin-vendedor", item.vendedor_nombre);
+      if (item.estado === "venta_confirmada") {
+        fila.importe += Number(item.total_venta_confirmado) || 0;
+        fila.renglonesVendidos++;
+        fila.atencionesConVenta.add(item.actividad_id);
+      }
+      if (item.estado === "faltante_confirmado") fila.faltantes++;
+    }
+    resumenVendedores.append(el("h3", {}, "Ventas confirmadas por vendedor"));
+    if (![...vendedores.values()].some((fila) => fila.atenciones.size || fila.faltantes || fila.renglonesVendidos)) {
+      resumenVendedores.append(el("p", { class: "vacio" }, "Todavía no hay atenciones registradas."));
+    } else {
+      resumenVendedores.append(...[...vendedores.values()]
+        .sort((a, b) => b.importe - a.importe || b.faltantes - a.faltantes)
+        .map((fila) => el("div", { class: "activity-count" },
+          el("strong", {}, fila.nombre),
+          el("span", {}, `${formatoPesos.format(fila.importe)} · ${fila.atencionesConVenta.size} atención(es) con venta · ${fila.faltantes} faltante(s) confirmado(s) · ${fila.atenciones.size} atención(es)`),
+        )),
+      );
+    }
+  }
 
   if (!actividadesHoy.length) {
     lista.append(el("p", { class: "vacio" }, "Todavía no hay actividad guardada para hoy."));
@@ -100,7 +247,9 @@ function renderActividadDia() {
     const tarjeta = el("article", { class: "card activity-entry" },
       el("div", { class: "cabecera" },
         el("strong", {}, actividad.solicita_presupuesto ? "Pedido de presupuesto" : "Actividad de mostrador"),
-        el("span", {}, `${actividad.vendedor_nombre || "Vendedor"} · ${origen} · ${hora}`),
+        el("span", {}, actividad.vendedor_voz_id
+          ? `${actividad.vendedor_voz_nombre || "Vendedor"} · voz confirmada · ${origen} · ${hora}`
+          : `${actividad.vendedor_nombre || "Vendedor"} · ${origen} · ${hora}`),
       ),
       actividad.texto_original ? el("blockquote", {}, actividad.texto_original) : null,
     );
@@ -122,12 +271,29 @@ function renderActividadDia() {
           item.stock_gestion_snapshot !== null && item.stock_gestion_snapshot !== undefined
             ? el("p", { class: "muted", style: "margin:6px 0 0;font-size:.82rem" }, `Último stock importado: ${item.stock_gestion_snapshot}${item.unidad ? ` ${item.unidad}` : ""}${item.stock_estado_snapshot ? ` · ${item.stock_estado_snapshot}` : ""}. Confirmá disponibilidad en el mostrador.`)
             : null,
+          estado === "venta_confirmada"
+            ? el("p", { class: "activity-sale-total" }, `Venta registrada: ${formatoPesos.format(Number(item.total_venta_confirmado) || 0)} (${formatoPesos.format(Number(item.precio_venta_confirmado) || 0)} por unidad).`)
+            : Number(item.precio_snapshot) > 0
+              ? el("p", { class: "muted", style: "margin:6px 0 0;font-size:.82rem" }, `Precio de catálogo de referencia: ${formatoPesos.format(Number(item.precio_snapshot))} por unidad; se pide confirmar el precio final cobrado.`)
+              : null,
         );
-        if (estado !== "presupuesto" && estado !== "descartado") {
+        if (estado === "venta_confirmada" && item.total_venta_confirmado == null && perfilActual?.rol === "admin") {
+          fila.append(el("div", { class: "activity-line-actions" }, el("button", {
+            type: "button",
+            onclick: () => confirmarVentaActividad(item, { completarImporte: true }),
+          }, "Completar importe")));
+        }
+        if (estado === "venta_confirmada" && perfilActual?.rol === "admin") {
+          fila.append(el("div", { class: "activity-line-actions" }, el("button", {
+            type: "button",
+            onclick: () => anularVentaActividad(item),
+          }, "Corregir venta")));
+        }
+        if (estado !== "presupuesto" && estado !== "descartado" && estado !== "venta_confirmada") {
           const id = item.id;
           const acciones = [
             ["disponible_confirmado", "Había stock"],
-            ["venta_confirmada", "Confirmar venta"],
+            ...( ["faltante_pendiente", "faltante_confirmado"].includes(estado) ? [] : [["venta_confirmada", "Confirmar venta"]] ),
             ["faltante_confirmado", "Confirmar faltante"],
             ["consulta", "Dejar como consulta"],
           ];
@@ -136,7 +302,9 @@ function renderActividadDia() {
               type: "button",
               "aria-pressed": String(estado === valor),
               disabled: estado === valor,
-              onclick: () => cambiarEstadoActividad(id, valor),
+              onclick: () => valor === "venta_confirmada"
+                ? confirmarVentaActividad(item)
+                : cambiarEstadoActividad(id, valor),
             }, texto),
           )));
         }
@@ -158,7 +326,7 @@ async function actualizarActividadDelDia({ aviso = true } = {}) {
   try {
     actividadesHoy = await supabase.loadActivitiesToday() || [];
     renderActividadDia();
-    if (estado) estado.textContent = `Actividad de hoy: ${actividadesHoy.length} registro(s), compartidos con el equipo.`;
+    if (estado) estado.textContent = `Actividad visible para tu usuario: ${actividadesHoy.length} registro(s) de hoy.`;
     return true;
   } catch (error) {
     actividadesHoy = [];
@@ -201,10 +369,17 @@ async function cambiarEstadoActividad(itemId, estadoNuevo) {
   try {
     await supabase.updateActivityItem(itemId, estadoNuevo);
     await actualizarActividadDelDia({ aviso: false });
-    if (estado) estado.textContent = "Confirmación guardada y visible para el equipo.";
+    if (estado) estado.textContent = "Confirmación guardada según los permisos de tu cuenta.";
   } catch (error) {
     if (estado) estado.textContent = `No pude guardar el cambio: ${error?.message || "error de conexión"}`;
   }
+}
+
+async function anularVentaActividad(item) {
+  const confirmado = window.confirm(
+    `¿Corregir la venta de prueba de ${item.descripcion_snapshot}? Dejará de sumar en los totales, pero el cambio quedará en la auditoría. Usalo solo para corregir una carga equivocada.`,
+  );
+  if (confirmado) await cambiarEstadoActividad(item.id, "descartado");
 }
 
 // ---------- HELPERS DE DOM ----------
@@ -910,6 +1085,7 @@ async function abrirEspacio() {
     const persona = perfilActual?.nombre || perfilActual?.email || "Usuario";
     const rol = perfilActual?.rol === "admin" ? "Administrador" : "Vendedor";
     $("account-label").textContent = `${persona} · ${rol}`;
+    void biometriaVendedores.actualizarEstado();
   }
   if (!espacioIniciado) {
     espacioIniciado = true;
@@ -946,6 +1122,7 @@ $("auth-logout").addEventListener("click", async () => {
   autoReiniciar = false;
   clearTimeout(timerReinicio);
   detenerGrabacion();
+  try { await biometriaVendedores.limpiarAlSalir(); } catch { /* la identidad de voz también vence en Supabase */ }
   await supabase.signOut();
   window.location.reload();
 });

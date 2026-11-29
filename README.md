@@ -26,13 +26,16 @@ ferreteria-ia/
 │  └─ gestion/adapter.js  Punto de integración bloqueado para Gestión
 ├─ docs/
 │  ├─ catalogo-local.md   Carga de productos para presupuestar sin Gestión
+│  ├─ pruebas-ventas-y-vendedores.md  Guía de pruebas manuales y atribución.
 │  └─ integraciones/gestion.md  Requisitos para la futura API
 ├─ supabase/
 │  ├─ schema.sql          Esquema base de Supabase.
 │  └─ migrations/
 │     ├─ 20261127_app_sync.sql  Sincronización del catálogo y presupuestos.
 │     ├─ 20261128_actividad_mostrador.sql  Actividad compartida del equipo.
-│     └─ 20261128143000_catalogo_mostrador.sql  Búsqueda con stock y precio.
+│     ├─ 20261128143000_catalogo_mostrador.sql  Búsqueda con stock y precio.
+│     ├─ 20261129_ventas_actividad_y_atribucion.sql  Ventas confirmadas y permisos por vendedor.
+│     └─ 20261129_biometria_voz_vendedores.sql  Plantilla privada y atribución confirmada por voz.
 ├─ .cursor/rules/
 │  └─ ferreteria.mdc      Contexto fijo para Cursor
 ├─ .env.example           Variables de entorno (copiar a .env.local)
@@ -122,9 +125,9 @@ computadora. Los borradores abiertos se guardan automáticamente; evitá editar 
 desde dos computadoras porque gana el último guardado.
 
 Aplicá en *Supabase → SQL Editor → New query* las migraciones que todavía no estén instaladas: primero
-`20261127_app_sync.sql`, después `20261128_actividad_mostrador.sql` y por último
-`20261128143000_catalogo_mostrador.sql`. La primera habilita presupuestos y reemplazo del catálogo; las
-siguientes habilitan actividad compartida y búsqueda con precio/stock. No vuelvas a ejecutar
+`20261127_app_sync.sql`, después `20261128_actividad_mostrador.sql`, `20261128143000_catalogo_mostrador.sql`,
+`20261129_ventas_actividad_y_atribucion.sql` y `20261129_biometria_voz_vendedores.sql`. La primera habilita presupuestos y reemplazo del catálogo;
+las siguientes habilitan actividad, búsqueda con precio/stock, ventas confirmadas y el piloto voluntario de identificación por voz. No vuelvas a ejecutar
 `supabase/schema.sql` sobre una base ya en uso.
 
 Después:
@@ -144,8 +147,8 @@ Después:
 
 La clave `anon`/publishable es pública y está protegida por las políticas RLS de la base. **No uses
 `service_role` ni la publiques en el navegador, Vercel o GitHub.** Una vez configuradas las variables, la
-app muestra el login de Supabase y deja de pedir el PIN. La sincronización funciona después de desplegar
-el código; los cambios locales todavía no están publicados en Vercel.
+app muestra el login de Supabase y deja de pedir el PIN. Al subir cambios a `main`, Vercel crea un
+despliegue; verificá que quede en estado Ready antes de probarlo en producción.
 
 El administrador puede importar el CSV exportado desde Gestión con el control **Importar catálogo**. La
 carga queda en Supabase, así que no hay que volver a cargar el mismo archivo desde cada computadora.
@@ -154,9 +157,21 @@ carga queda en Supabase, así que no hay que volver a cargar el mismo archivo de
 
 - **El endpoint nunca queda abierto.** Sin `APP_PIN` (o sin sesión de Supabase) responde error; nunca
   sirve "por defecto".
-- **Avisá claramente antes de usar el audio.** El audio de mostrador se envía a Gemini para procesar la
-  conversación. La aplicación guarda la transcripción y la actividad en Supabase, asociadas a la cuenta que
-  inició sesión; no guarda el archivo de audio ni identifica al personal por la voz.
+- **Avisá claramente antes de usar el audio.** El modo inteligente usa la transcripción del navegador y
+  manda a Gemini solo el texto filtrado como posible venta, consulta de producto o presupuesto. El modo
+  manual sí envía audio a Gemini. La aplicación guarda la transcripción y actividad asociadas a la cuenta
+  autenticada. La función opcional de identificación por voz calcula el embedding en este dispositivo; el audio no sale del navegador, pero la plantilla matemática se guarda en Supabase.
+- La cuenta autenticada queda como responsable técnico del registro. Si quien atiende confirma una
+  coincidencia de voz, también se guarda el vendedor reconocido; el administrador ve el resumen del
+  equipo y RLS limita los registros a cada usuario/administrador.
+- La confirmación de venta pide el precio final por unidad y registra el importe en esta aplicación.
+  Es un registro operativo, no un comprobante fiscal ni una venta de caja; no cambia stock ni escribe en
+  Gestión.
+- El enrolamiento biométrico es voluntario, usa tres frases, ofrece revocación y conserva alternativa manual.
+  Cada coincidencia necesita confirmación humana; no sirve como autenticación, el umbral inicial requiere
+  calibración local y la persona puede usar el sistema sin enrolarse.
+  El navegador descarga `kenrunio/transcriber-speaker-onnx` y ONNX Runtime desde sus proveedores; esas
+  descargas no contienen grabaciones ni audio de los empleados.
 - **Plan gratuito de Gemini:** revisá los términos vigentes. En el nivel gratuito Google puede usar el
   contenido enviado para mejorar sus productos. Si no querés eso, pasá a un plan pago.
 - El PIN se usa solo en modo piloto sin Supabase. Al configurar ambas variables de Supabase, se exige login y el PIN deja de usarse.

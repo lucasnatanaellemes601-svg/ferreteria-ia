@@ -283,8 +283,9 @@ export const supabase = {
     fin.setDate(fin.getDate() + 1);
     const intervalo = encodeURIComponent(`(created_at.gte.${inicio.toISOString()},created_at.lt.${fin.toISOString()})`);
     const columnas = [
-      "id", "created_at", "texto_original", "origen", "solicita_presupuesto", "vendedor_nombre",
-      "detalle_actividades_mostrador(id,producto_id,codigo_snapshot,descripcion_snapshot,cantidad,unidad,intencion_ia,estado,similitud_match,stock_gestion_snapshot,stock_estado_snapshot,precio_snapshot)",
+      "id", "vendedor_id", "created_at", "texto_original", "origen", "solicita_presupuesto", "vendedor_nombre",
+      "vendedor_voz_id", "vendedor_voz_nombre", "vendedor_voz_score",
+      "detalle_actividades_mostrador(id,producto_id,codigo_snapshot,descripcion_snapshot,cantidad,unidad,intencion_ia,estado,similitud_match,stock_gestion_snapshot,stock_estado_snapshot,precio_snapshot,precio_venta_confirmado,total_venta_confirmado,venta_confirmada_por,venta_confirmada_at,estado_actualizado_por,estado_actualizado_at)",
     ].join(",");
     return rest(`actividades_mostrador?select=${columnas}&and=${intervalo}&order=created_at.desc&detalle_actividades_mostrador.order=orden.asc&limit=250`);
   },
@@ -294,5 +295,39 @@ export const supabase = {
       method: "POST",
       body: { p_item_id: itemId, p_estado: state },
     });
+  },
+
+  async confirmActivitySaleItem(itemId, unitPrice) {
+    return rest("rpc/confirmar_venta_actividad_item", {
+      method: "POST",
+      body: { p_item_id: itemId, p_precio_unitario: unitPrice },
+    });
+  },
+
+  async getVoiceBiometricStatus() {
+    return rest("rpc/estado_biometria_voz", { method: "POST", body: {} });
+  },
+
+  async saveVoiceEmbedding(embedding, consentVersion, samples) {
+    return rest("rpc/guardar_plantilla_voz", {
+      method: "POST",
+      body: { p_embedding: embedding, p_version: consentVersion, p_muestras: samples, p_consentimiento: true },
+    });
+  },
+
+  async identifyVoice(embedding) {
+    return rest("rpc/identificar_vendedor_voz", { method: "POST", body: { p_embedding: embedding } });
+  },
+
+  async confirmVoiceIdentity(ticket) {
+    return rest("rpc/confirmar_identificacion_voz", { method: "POST", body: { p_ticket: ticket } });
+  },
+
+  async revokeVoiceTemplate() {
+    return rest("rpc/revocar_plantilla_voz", { method: "POST", body: {} });
+  },
+
+  async clearVoiceIdentity() {
+    return rest("rpc/quitar_vendedor_voz_activo", { method: "POST", body: {} });
   },
 };

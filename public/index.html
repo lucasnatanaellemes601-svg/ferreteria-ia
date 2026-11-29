@@ -77,9 +77,25 @@
     .activity-line-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
     .activity-line-actions button { font-size: .82rem; padding: 5px 8px; }
     .activity-line-actions button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+    .activity-sale-total { margin: 7px 0 0; font-weight: 700; color: var(--ok); }
+    #activity-seller-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin: 12px 0; }
+    #activity-seller-summary h3 { grid-column: 1 / -1; margin: 6px 0 0; }
+    #sale-confirm-dialog { width: min(520px, calc(100% - 36px)); border: 1px solid var(--line); border-radius: 14px; padding: 20px; color: var(--fg); background: var(--card); }
+    #sale-confirm-dialog::backdrop { background: rgb(0 0 0 / .62); }
+    #sale-confirm-form { display: grid; gap: 12px; }
+    #sale-confirm-form h2, #sale-confirm-form p { margin: 0; }
+    #sale-confirm-form label { display: grid; gap: 6px; font-weight: 600; }
+    #sale-confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+    #sale-confirm-error { min-height: 1.25em; color: var(--bad); }
     .activity-state { font-size: .78rem; font-weight: 700; text-transform: uppercase; color: var(--muted); }
     .activity-pending { color: var(--warn); }
     .activity-confirmed { color: var(--ok); }
+
+    #voice-biometrics { margin: 16px 0; }
+    #voice-biometrics h2 { margin: 0 0 8px; }
+    #voice-biometrics .voice-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    #voice-biometrics .voice-status { min-height: 1.5em; margin: 10px 0 0; color: var(--muted); }
+    #voice-consent-copy { max-width: 900px; }
 
     .acciones { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
     #pin-box { margin-top: 20px; }
@@ -128,6 +144,27 @@
       <span id="account-status" role="status" aria-live="polite"></span>
       <button id="refresh-shared-data" type="button">Actualizar datos</button>
       <button id="auth-logout" type="button">Cerrar sesión</button>
+    </section>
+
+    <section id="voice-biometrics" class="card" aria-labelledby="voice-title" hidden>
+      <h2 id="voice-title">Identificación voluntaria por voz · piloto</h2>
+      <p class="muted" id="voice-consent-copy">El enrolamiento toma tres muestras breves. El navegador calcula una plantilla matemática y descarta la grabación al terminar; solo la plantilla se envía a Supabase. Para ejecutarse, el equipo descarga el modelo (84 MB) desde Hugging Face y el motor ONNX desde jsDelivr; esos servicios no reciben el audio. No sirve para iniciar sesión ni prueba que una voz sea genuina. Las coincidencias requieren confirmación de la persona que atiende.</p>
+      <label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px">
+        <input id="voice-consent" type="checkbox" style="width:auto;margin-top:5px">
+        <span>Consiento voluntariamente que FERRMEL procese mi voz para sugerir mi identidad en las atenciones. Entiendo que puedo revocar y borrar mi plantilla cuando quiera, y que también puedo usar la app sin enrolarme.</span>
+      </label>
+      <div class="voice-actions">
+        <button id="voice-enroll" type="button">Enrolar / actualizar mi voz</button>
+        <button id="voice-identify" type="button">Identificar vendedor por voz</button>
+        <button id="voice-revoke" type="button">Revocar y borrar mi plantilla</button>
+        <button id="voice-clear" type="button">Quitar vendedor activo</button>
+      </div>
+      <p id="voice-match" class="muted" hidden></p>
+      <div id="voice-match-actions" class="voice-actions" hidden>
+        <button id="voice-match-confirm" type="button">Confirmar a este vendedor</button>
+        <button id="voice-match-reject" type="button">No coincide</button>
+      </div>
+      <p id="voice-status" class="voice-status" role="status" aria-live="polite"></p>
     </section>
 
     <section id="pin-box" class="card" hidden>
@@ -284,12 +321,13 @@
     <section id="activity-section" aria-label="Actividad del día">
       <h2>Actividad del día</h2>
       <div class="card">
-        <p class="muted">Consultas, presupuestos, disponibilidad, faltantes y ventas confirmadas por el equipo. Confirmar una venta la registra en esta app; todavía no cambia el stock ni modifica Gestión.</p>
+        <p class="muted">Consultas, presupuestos, disponibilidad, faltantes y ventas confirmadas. Cada registro conserva la cuenta que lo cargó; si se confirmó una identificación por voz, también queda atribuida al vendedor reconocido. El administrador ve el resumen del equipo. Confirmar una venta guarda el precio final informado en esta app; no cambia el stock ni modifica Gestión.</p>
         <div class="activity-toolbar">
           <button id="activity-refresh" type="button">Actualizar actividad</button>
           <p id="activity-status" role="status" aria-live="polite">Conectá Supabase para compartir la actividad entre computadoras.</p>
         </div>
         <div id="activity-summary" class="activity-summary"></div>
+        <div id="activity-seller-summary" hidden></div>
         <div id="activity-list" class="activity-list"></div>
       </div>
     </section>
@@ -312,8 +350,24 @@
     </section>
   </main>
 
+  <dialog id="sale-confirm-dialog" aria-labelledby="sale-confirm-title">
+    <form id="sale-confirm-form">
+      <h2 id="sale-confirm-title">Confirmar venta</h2>
+      <p id="sale-confirm-product" class="muted"></p>
+      <label for="sale-unit-price">Precio final por unidad (ARS)
+        <input id="sale-unit-price" type="text" inputmode="decimal" autocomplete="off" required>
+      </label>
+      <p id="sale-confirm-help" class="muted"></p>
+      <p id="sale-confirm-error" role="status" aria-live="polite"></p>
+      <div id="sale-confirm-actions">
+        <button id="sale-confirm-cancel" type="button">Cancelar</button>
+        <button type="submit">Confirmar e ingresar importe</button>
+      </div>
+    </form>
+  </dialog>
+
   <footer>
-    En modo inteligente, la app no envía ni guarda audio: conserva la transcripción en memoria unos segundos y la manda a Gemini solo si detecta un producto junto con señales de venta, consulta o presupuesto. El reconocimiento del navegador puede procesar audio con su proveedor. El modo manual sí envía audio a Gemini. Supabase guarda el texto y la actividad detectada, asociados a la cuenta; la app no identifica vendedores por su voz.
+    En modo inteligente, la app no envía ni guarda audio a Gemini: conserva la transcripción en memoria unos segundos y la manda solo si detecta un producto junto con señales de venta, consulta o presupuesto. El reconocimiento nativo del navegador puede procesar audio con su proveedor. El modo manual sí envía audio a Gemini. La función opcional de voz calcula embeddings en este dispositivo: durante una prueba o enrolamiento no envía audio, pero sí la plantilla matemática a Supabase. La coincidencia es tentativa, no es autenticación ni reemplaza la confirmación humana; podés usar el sistema sin enrolarte.
   </footer>
 
   <script type="module" src="app.js"></script>
