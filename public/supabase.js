@@ -1,4 +1,15 @@
 const STORAGE_KEY = "ferreteria_auth_session_v1";
+const ZONA_OPERATIVA = "America/Argentina/Buenos_Aires";
+
+function fechaOperativaActual() {
+  const partes = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: ZONA_OPERATIVA,
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date()).map((parte) => [parte.type, parte.value]));
+  const dia = new Date(Date.UTC(Number(partes.year), Number(partes.month) - 1, Number(partes.day) + (Number(partes.hour) >= 21 ? 1 : 0)));
+  return dia.toISOString().slice(0, 10);
+}
+
 let config = null;
 let session = null;
 let refreshInFlight = null;
@@ -277,17 +288,18 @@ export const supabase = {
   },
 
   async loadActivitiesToday() {
-    const inicio = new Date();
-    inicio.setHours(0, 0, 0, 0);
-    const fin = new Date(inicio);
-    fin.setDate(fin.getDate() + 1);
-    const intervalo = encodeURIComponent(`(created_at.gte.${inicio.toISOString()},created_at.lt.${fin.toISOString()})`);
+    const dia = fechaOperativaActual();
     const columnas = [
-      "id", "vendedor_id", "created_at", "texto_original", "origen", "solicita_presupuesto", "vendedor_nombre",
+      "id", "vendedor_id", "created_at", "dia_operativo", "texto_original", "origen", "solicita_presupuesto", "vendedor_nombre",
       "vendedor_voz_id", "vendedor_voz_nombre", "vendedor_voz_score",
       "detalle_actividades_mostrador(id,producto_id,codigo_snapshot,descripcion_snapshot,cantidad,unidad,intencion_ia,estado,similitud_match,stock_gestion_snapshot,stock_estado_snapshot,precio_snapshot,precio_venta_confirmado,total_venta_confirmado,venta_confirmada_por,venta_confirmada_at,estado_actualizado_por,estado_actualizado_at)",
     ].join(",");
-    return rest(`actividades_mostrador?select=${columnas}&and=${intervalo}&order=created_at.desc&detalle_actividades_mostrador.order=orden.asc&limit=250`);
+    return rest(`actividades_mostrador?select=${columnas}&dia_operativo=eq.${dia}&order=created_at.desc&detalle_actividades_mostrador.order=orden.asc&limit=250`);
+  },
+
+  async loadLatestDailyClose() {
+    const rows = await rest("cierres_diarios_mostrador?select=fecha_operativa,cerrado_at,resumen&order=fecha_operativa.desc&limit=1");
+    return Array.isArray(rows) ? rows[0] || null : null;
   },
 
   async updateActivityItem(itemId, state) {

@@ -3,25 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>Asistente de mostrador</title>
+  <meta name="theme-color" content="#111111">
+  <meta name="color-scheme" content="light">
+  <title>FERRMEL · Mostrador</title>
   <style>
     :root {
-      --bg: #f6f5f2; --fg: #1d1d1b; --muted: #6a6862; --card: #ffffff; --line: #dcd9d1;
-      --accent: #c2410c; --accent-fg: #ffffff;
-      --ok: #166534; --warn: #92400e; --bad: #991b1b;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #161614; --fg: #f1efe9; --muted: #a09d94; --card: #201f1d; --line: #34322e;
-        --accent: #ea580c; --accent-fg: #ffffff;
-        --ok: #4ade80; --warn: #fbbf24; --bad: #f87171;
-      }
+      --bg: #f5f2ec; --fg: #201d19; --muted: #6e6962; --card: #fffefa; --line: #ded8ce;
+      --accent: #f17808; --accent-fg: #111111;
+      --ok: #276749; --warn: #a75a08; --bad: #a83224;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-    header, main, footer { max-width: 1180px; margin: 0 auto; padding: 0 16px; }
-    header { padding-top: 24px; }
+    body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.45 Inter, "Segoe UI", system-ui, sans-serif; }
+    header, main, footer { max-width: 1320px; margin: 0 auto; padding: 0 20px; }
+    header { padding-top: 0; }
     h1 { font-size: 1.4rem; margin: 0 0 4px; }
     h2 { font-size: 1.05rem; margin: 28px 0 10px; }
     .sub, .muted { color: var(--muted); margin: 0; }
@@ -57,6 +51,7 @@
     .badge { font-size: .75rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; border: 1.5px solid currentColor; border-radius: 999px; padding: 0 8px; }
     .i-faltante .badge { color: var(--bad); }
     .i-venta .badge { color: var(--ok); }
+    .i-no-venta .badge { color: var(--warn); }
     .i-consulta .badge { color: var(--muted); }
     .revisar { color: var(--warn); font-weight: 700; font-size: .85rem; }
     .linea { flex-basis: 100%; font-size: .9rem; color: var(--muted); }
@@ -80,6 +75,16 @@
     .activity-sale-total { margin: 7px 0 0; font-weight: 700; color: var(--ok); }
     #activity-seller-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin: 12px 0; }
     #activity-seller-summary h3 { grid-column: 1 / -1; margin: 6px 0 0; }
+    .activity-close { margin-top: 20px; padding: 16px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 12px; background: color-mix(in srgb, var(--accent) 5%, var(--card)); }
+    .activity-close h3 { margin: 0; }
+    .activity-close-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .activity-close-head p { margin: 5px 0 0; }
+    .activity-close-badge { flex: none; padding: 5px 9px; border-radius: 999px; background: #111; color: #fff; font-size: .78rem; font-weight: 700; }
+    .activity-report-group { margin-top: 14px; }
+    .activity-report-group h4 { margin: 0 0 7px; }
+    .activity-report-list { display: grid; gap: 6px; }
+    .activity-report-row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+    .activity-report-row span { text-align: right; color: var(--muted); }
     #sale-confirm-dialog { width: min(520px, calc(100% - 36px)); border: 1px solid var(--line); border-radius: 14px; padding: 20px; color: var(--fg); background: var(--card); }
     #sale-confirm-dialog::backdrop { background: rgb(0 0 0 / .62); }
     #sale-confirm-form { display: grid; gap: 12px; }
@@ -110,17 +115,30 @@
     footer { padding: 28px 16px 40px; color: var(--muted); font-size: .85rem; }
     [hidden] { display: none !important; }
     @media (max-width: 620px) {
+      header, main, footer { padding-left: 14px; padding-right: 14px; }
       .activity-entry .cabecera { flex-direction: column; }
       .activity-line-actions button { flex: 1 1 44%; }
+      .activity-close-head { flex-direction: column; }
+      .activity-report-row { flex-direction: column; gap: 2px; }
+      .activity-report-row span { text-align: left; }
     }
     @media (prefers-reduced-motion: no-preference) { #ptt { transition: box-shadow .12s, background .12s; } }
   </style>
   <link rel="stylesheet" href="/presupuesto.css">
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header>
-    <h1>Asistente de mostrador</h1>
-    <p class="sub">Modo manual: mantené apretado mientras hablás; envía el audio a Gemini. Modo inteligente: tocá para activar o pausar. El navegador transcribe y la app manda a Gemini solo texto que parezca una venta, consulta de producto o presupuesto. Si no puede transcribir, no manda nada.</p>
+    <div class="brand-header">
+      <img src="/assets/ferrmel-logo.png" alt="FERRMEL Ferretería" class="brand-header-logo">
+      <div class="brand-header-copy">
+        <p class="brand-eyebrow">FERRMEL · OBERÁ</p>
+        <h1>Asistente de mostrador</h1>
+        <p class="sub">Ventas, consultas y presupuestos en un solo lugar</p>
+      </div>
+      <span class="brand-header-tag">MOSTRADOR</span>
+    </div>
+    <p class="brand-instructions">Modo inteligente: tocá el botón para activar o pausar. El navegador filtra la conversación y solo envía texto de posibles ventas, consultas o presupuestos. Modo manual: mantené apretado mientras hablás.</p>
   </header>
 
   <main id="auth-main" hidden>
@@ -329,6 +347,24 @@
         <div id="activity-summary" class="activity-summary"></div>
         <div id="activity-seller-summary" hidden></div>
         <div id="activity-list" class="activity-list"></div>
+        <section id="activity-close" class="activity-close" aria-labelledby="activity-close-title" hidden>
+          <div class="activity-close-head">
+            <div>
+              <h3 id="activity-close-title">Cierre diario</h3>
+              <p id="activity-close-status" class="muted" role="status" aria-live="polite">Se arma automáticamente todos los días a las 21:00 (hora de Oberá).</p>
+            </div>
+            <span class="activity-close-badge">CIERRE · 21:00</span>
+          </div>
+          <div id="activity-close-summary" class="activity-summary"></div>
+          <div class="activity-report-group"><h4>Resultado por vendedor</h4><div id="activity-close-sellers" class="activity-summary"></div></div>
+          <div class="activity-report-group"><h4>Presupuestos guardados</h4><div id="activity-close-quotes" class="activity-report-list"></div></div>
+          <div class="activity-report-group"><h4>Ventas confirmadas</h4><div id="activity-close-sold" class="activity-report-list"></div></div>
+          <div class="activity-report-group"><h4>Faltantes confirmados</h4><div id="activity-close-missing" class="activity-report-list"></div></div>
+          <div class="activity-report-group"><h4>Disponibilidad confirmada</h4><div id="activity-close-available" class="activity-report-list"></div></div>
+          <div class="activity-report-group"><h4>Consultas de productos</h4><div id="activity-close-queries" class="activity-report-list"></div></div>
+          <div class="activity-report-group"><h4>Atenciones sin venta</h4><div id="activity-close-no-sale" class="activity-report-list"></div></div>
+          <div class="activity-close-actions"><button id="activity-close-csv" type="button">Descargar cierre CSV</button></div>
+        </section>
       </div>
     </section>
 

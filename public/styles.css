@@ -1,9 +1,75 @@
-body { font-family: system-ui, -apple-system, sans-serif; background: #f4f4f5; margin: 0; padding: 20px; display: flex; justify-content: center; }
-.container { width: 100%; max-width: 600px; }
-h2 { color: #1e293b; text-align: center; }
-#ptt-btn { width: 100%; padding: 30px; font-size: 24px; background: #2563eb; color: white; border: none; border-radius: 12px; cursor: pointer; user-select: none; transition: all 0.2s; touch-action: manipulation; }
-#ptt-btn:active { background: #1d4ed8; transform: scale(0.98); }
-#ptt-btn.grabando { background: #dc2626; animation: pulse 1.5s infinite; }
-@keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.8; } 100% { opacity: 1; } }
-.caja { background: white; padding: 15px; border-radius: 8px; margin-top: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
-pre { white-space: pre-wrap; word-wrap: break-word; font-size: 14px; background: #f8fafc; padding: 10px; border-radius: 6px; color: #0f172a; }
+/* Identidad visual de FERRMEL: grafito, naranja de marca e interiores claros. */
+:root {
+  --bg: #f5f2ec;
+  --fg: #201d19;
+  --muted: #6e6962;
+  --card: #fffefa;
+  --line: #ded8ce;
+  --accent: #f17808;
+  --accent-fg: #111111;
+  --ok: #276749;
+  --warn: #a75a08;
+  --bad: #a83224;
+  --shadow-soft: 0 8px 24px rgb(28 24 19 / 6%);
+}
+
+body { background: var(--bg); }
+header { max-width: none; padding: 0; background: #101010; color: #fff; border-bottom: 5px solid var(--accent); }
+.brand-header { max-width: 1320px; min-height: 100px; margin: 0 auto; padding: 14px 20px; display: flex; align-items: center; gap: 16px; }
+.brand-header-logo { width: 68px; height: 68px; flex: none; object-fit: cover; border-radius: 50%; border: 1px solid #3c3935; }
+.brand-header-copy { min-width: 0; }
+.brand-eyebrow { margin: 0 0 3px; color: var(--accent); font-size: .7rem; font-weight: 800; letter-spacing: .16em; }
+.brand-header h1 { margin: 0; color: #fff; font-size: clamp(1.15rem, 2.2vw, 1.6rem); letter-spacing: -.02em; }
+.brand-header .sub { margin-top: 3px; color: #c5c0b8; font-size: .92rem; }
+.brand-header-tag { margin-left: auto; padding: 7px 11px; border: 1px solid #514a42; border-radius: 999px; color: #f6eee4; font-size: .7rem; font-weight: 800; letter-spacing: .1em; }
+.brand-instructions { max-width: 1320px; margin: 0 auto; padding: 0 20px 13px; color: #d0cbc4; font-size: .85rem; }
+main { padding-top: 20px; }
+main > section { margin-bottom: 18px; }
+h2 { color: #181614; font-size: 1.12rem; letter-spacing: -.015em; }
+.card, .quote-paper { box-shadow: var(--shadow-soft); }
+button { transition: transform .12s ease, border-color .12s ease, box-shadow .12s ease; }
+button:hover { border-color: #bc6a1f; box-shadow: 0 3px 10px rgb(0 0 0 / 8%); }
+button:active { transform: translateY(1px); }
+button:disabled { cursor: not-allowed; opacity: .6; }
+#auth-submit, #ptt, .quote-primary { border-color: var(--accent); background: var(--accent); color: #111; }
+#ptt { width: 168px; height: 168px; box-shadow: 0 10px 24px rgb(241 120 8 / 24%); font-weight: 800; }
+#ptt[aria-pressed="true"] { background: #161616; color: white; box-shadow: 0 0 0 7px rgb(241 120 8 / 35%); }
+.ptt { padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); box-shadow: var(--shadow-soft); }
+.mode-switch { display: flex; gap: 14px; justify-content: center; align-items: center; flex-wrap: wrap; margin: 4px 0 10px; padding: 11px 16px; border-radius: 999px; border: 1px solid var(--line); background: #fffefa; color: #514c46; font-size: .9rem; font-weight: 700; }
+.mode-switch input { width: 42px; height: 23px; margin: 0; cursor: pointer; accent-color: var(--accent); }
+.mode-switch input:disabled { cursor: not-allowed; }
+#estado { max-width: 780px; }
+.activity-count { background: var(--card); }
+.activity-count strong { color: #171411; }
+.activity-count span { line-height: 1.35; }
+.activity-entry { box-shadow: none; }
+.activity-state { padding: 3px 8px; border: 1px solid currentColor; border-radius: 999px; }
+.activity-confirmed { color: var(--ok); background: #edf7f0; }
+.activity-pending { color: var(--warn); background: #fff5e7; }
+.activity-report-list .activity-report-row { box-shadow: none; }
+.activity-close-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
+.activity-close-actions button { border-color: var(--accent); font-weight: 700; }
+.quote-section { padding: 0; }
+.quote-section > summary { padding: 12px 15px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--fg); box-shadow: var(--shadow-soft); }
+.quote-section[open] > summary { border-radius: 10px 10px 0 0; }
+.quote-section[open] > .quote-paper { margin-top: 0; border-radius: 0 0 10px 10px; }
+.quote-primary:hover, #auth-submit:hover { background: #ff8b1c; }
+#switch-modo { accent-color: var(--accent) !important; }
+footer { padding-top: 20px; }
+
+@media (max-width: 620px) {
+  .brand-header { min-height: 80px; padding: 10px 14px; gap: 10px; }
+  .brand-header-logo { width: 52px; height: 52px; }
+  .brand-header-tag { display: none; }
+  .brand-instructions { padding: 0 14px 11px; font-size: .78rem; }
+  .mode-switch { gap: 9px; border-radius: 12px; }
+  main { padding-top: 14px; }
+  #ptt { width: 148px; height: 148px; }
+}
+
+@media print {
+  header, #account-box, #voice-biometrics, .ptt, #manual, .activity-toolbar,
+  #activity-seller-summary, #activity-list, #activity-close, footer,
+  #presupuestos > summary { display: none !important; }
+  body { background: white; }
+}

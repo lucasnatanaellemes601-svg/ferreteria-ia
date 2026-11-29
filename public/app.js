@@ -17,10 +17,10 @@ const OBJETIVO = 85;
 
 const CORTE_AUTO_MS = 25000;   // reinicia la captura automática periódicamente
 const MIN_MANUAL_MS = 1000;    // en manual, ignora toques de menos de 1 s
-const ESPERA_FILTRO_AUTO_MS = 4500;
+const ESPERA_FILTRO_AUTO_MS = 650;
 const MAX_TEXTO_AUTO = 450;
 const UMBRAL_VAD = 0.008;
-const PAUSA_VAD_MS = 1700;
+const PAUSA_VAD_MS = 950;
 
 const $ = (id) => document.getElementById(id);
 
@@ -61,6 +61,8 @@ function etiquetaEstadoActividad(estado) {
     venta_confirmada: "Venta confirmada",
     faltante_pendiente: "Posible faltante · confirmar",
     faltante_confirmado: "Faltante confirmado",
+    no_venta_pendiente: "Atención sin venta · revisar",
+    no_venta_confirmada: "No concretada",
     descartado: "Descartado",
   })[estado] || "Actividad";
 }
@@ -176,6 +178,7 @@ function renderActividadDia() {
   const totalVendido = itemsVendidos.reduce((total, item) => total + (Number(item.total_venta_confirmado) || 0), 0);
   const actividadesConVenta = new Set(itemsVendidos.map((item) => item.actividad_id));
   const actividadesConFaltante = new Set(itemsFaltantes.map((item) => item.actividad_id));
+  const itemsNoVenta = items.filter((item) => item.estado === "no_venta_confirmada");
   const conteos = [
     ["consultas", items.filter((item) => item.estado === "consulta").length],
     ["presupuestos", actividadesHoy.filter((actividad) => actividad.solicita_presupuesto).length],
@@ -185,7 +188,9 @@ function renderActividadDia() {
     ["importe confirmado", formatoPesos.format(totalVendido)],
     ["renglones vendidos", itemsVendidos.length],
     ["faltantes confirmados", items.filter((item) => item.estado === "faltante_confirmado").length],
-    ["pendientes de confirmar", items.filter((item) => ["venta_pendiente", "faltante_pendiente"].includes(item.estado)).length],
+    ["no concretadas", itemsNoVenta.length],
+    ["pendientes de revisar", items.filter((item) => ["venta_pendiente", "faltante_pendiente", "no_venta_pendiente"].includes(item.estado)).length],
+    ["atenciones sin venta · revisar", items.filter((item) => item.estado === "no_venta_pendiente").length],
     ["ventas sin importe", itemsVendidos.filter((item) => item.total_venta_confirmado == null || !Number.isFinite(Number(item.total_venta_confirmado))).length],
   ];
   resumen.replaceChildren(...conteos.map(([label, cantidad]) =>
@@ -200,6 +205,7 @@ function renderActividadDia() {
         importe: 0,
         renglonesVendidos: 0,
         faltantes: 0,
+        noVentas: 0,
         atenciones: new Set(),
         atencionesConVenta: new Set(),
       });
@@ -220,16 +226,17 @@ function renderActividadDia() {
         fila.atencionesConVenta.add(item.actividad_id);
       }
       if (item.estado === "faltante_confirmado") fila.faltantes++;
+      if (item.estado === "no_venta_confirmada") fila.noVentas++;
     }
-    resumenVendedores.append(el("h3", {}, "Ventas confirmadas por vendedor"));
-    if (![...vendedores.values()].some((fila) => fila.atenciones.size || fila.faltantes || fila.renglonesVendidos)) {
+    resumenVendedores.append(el("h3", {}, "Resultado por vendedor"));
+    if (![...vendedores.values()].some((fila) => fila.atenciones.size || fila.faltantes || fila.noVentas || fila.renglonesVendidos)) {
       resumenVendedores.append(el("p", { class: "vacio" }, "Todavía no hay atenciones registradas."));
     } else {
       resumenVendedores.append(...[...vendedores.values()]
-        .sort((a, b) => b.importe - a.importe || b.faltantes - a.faltantes)
+        .sort((a, b) => b.importe - a.importe || b.faltantes - a.faltantes || b.noVentas - a.noVentas)
         .map((fila) => el("div", { class: "activity-count" },
           el("strong", {}, fila.nombre),
-          el("span", {}, `${formatoPesos.format(fila.importe)} · ${fila.atencionesConVenta.size} atención(es) con venta · ${fila.faltantes} faltante(s) confirmado(s) · ${fila.atenciones.size} atención(es)`),
+          el("span", {}, `${formatoPesos.format(fila.importe)} · ${fila.atencionesConVenta.size} atención(es) con venta · ${fila.faltantes} faltante(s) · ${fila.noVentas} sin concretar · ${fila.atenciones.size} atención(es)`),
         )),
       );
     }
@@ -259,7 +266,7 @@ function renderActividadDia() {
         const estado = item.estado;
         const statusClass = ["venta_confirmada", "faltante_confirmado", "disponible_confirmado"].includes(estado)
           ? "activity-state activity-confirmed"
-          : ["venta_pendiente", "faltante_pendiente"].includes(estado)
+          : ["venta_pendiente", "faltante_pendiente", "no_venta_pendiente"].includes(estado)
             ? "activity-state activity-pending"
             : "activity-state";
         const fila = el("div", { class: "activity-line" },
@@ -289,12 +296,13 @@ function renderActividadDia() {
             onclick: () => anularVentaActividad(item),
           }, "Corregir venta")));
         }
-        if (estado !== "presupuesto" && estado !== "descartado" && estado !== "venta_confirmada") {
+        if (estado !== "presupuesto" && estado !== "descartado" && estado !== "venta_confirmada" && estado !== "no_venta_confirmada") {
           const id = item.id;
           const acciones = [
-            ["disponible_confirmado", "Había stock"],
-            ...( ["faltante_pendiente", "faltante_confirmado"].includes(estado) ? [] : [["venta_confirmada", "Confirmar venta"]] ),
-            ["faltante_confirmado", "Confirmar faltante"],
+            ...(!["faltante_pendiente", "faltante_confirmado", "no_venta_pendiente"].includes(estado) ? [["disponible_confirmado", "Había stock"]] : []),
+            ...(!["faltante_pendiente", "faltante_confirmado", "no_venta_pendiente"].includes(estado) ? [["venta_confirmada", "Confirmar venta"]] : []),
+            ...(!["no_venta_pendiente", "no_venta_confirmada"].includes(estado) ? [["faltante_confirmado", "Confirmar faltante"]] : []),
+            ...(estado === "no_venta_pendiente" ? [["no_venta_confirmada", "Confirmar no concretada"]] : []),
             ["consulta", "Dejar como consulta"],
           ];
           fila.append(el("div", { class: "activity-line-actions" }, ...acciones.map(([valor, texto]) =>
@@ -326,6 +334,7 @@ async function actualizarActividadDelDia({ aviso = true } = {}) {
   try {
     actividadesHoy = await supabase.loadActivitiesToday() || [];
     renderActividadDia();
+    await actualizarCierreDiario();
     if (estado) estado.textContent = `Actividad visible para tu usuario: ${actividadesHoy.length} registro(s) de hoy.`;
     return true;
   } catch (error) {
@@ -334,6 +343,175 @@ async function actualizarActividadDelDia({ aviso = true } = {}) {
     if (estado) estado.textContent = `No pude cargar la actividad. Aplicá la migración de Supabase y volvé a actualizar. ${error?.message || ""}`;
     return false;
   }
+}
+
+let ultimoCierreDiario = null;
+
+function renderCierreDiario() {
+  const seccion = $("activity-close");
+  const metricas = $("activity-close-summary");
+  const vendedores = $("activity-close-sellers");
+  const presupuestos = $("activity-close-quotes");
+  const vendidos = $("activity-close-sold");
+  const faltantes = $("activity-close-missing");
+  const disponibles = $("activity-close-available");
+  const consultas = $("activity-close-queries");
+  const noConcretadas = $("activity-close-no-sale");
+  const aviso = $("activity-close-status");
+  const descargar = $("activity-close-csv");
+  if (!seccion || !metricas) return;
+  seccion.hidden = perfilActual?.rol !== "admin";
+  if (seccion.hidden) return;
+  metricas.replaceChildren();
+  vendedores?.replaceChildren();
+  presupuestos?.replaceChildren();
+  vendidos?.replaceChildren();
+  faltantes?.replaceChildren();
+  disponibles?.replaceChildren();
+  consultas?.replaceChildren();
+  noConcretadas?.replaceChildren();
+  if (descargar) descargar.disabled = !ultimoCierreDiario?.resumen;
+
+  const fila = ultimoCierreDiario;
+  if (!fila?.resumen) {
+    if (aviso) aviso.textContent = "El primer cierre automático se generará a las 21:00 (hora de Oberá).";
+    return;
+  }
+
+  const resumen = fila.resumen;
+  if (aviso) aviso.textContent = `Último cierre: ${new Date(fila.cerrado_at).toLocaleString("es-AR", { dateStyle: "medium", timeStyle: "short" })} · Jornada ${fila.fecha_operativa}. Las ventas y faltantes pendientes se conservan como revisión, no se cuentan como confirmados.`;
+  const conteos = [
+    ["Atenciones", resumen.atenciones],
+    ["Pedidos de presupuesto", resumen.presupuestos_solicitados],
+    ["Presupuestos guardados", resumen.presupuestos_guardados],
+    ["Consultas", resumen.consultas],
+    ["Atenciones con venta", resumen.ventas_confirmadas],
+    ["Importe confirmado", formatoPesos.format(Number(resumen.importe_confirmado) || 0)],
+    ["Unidades / renglones vendidos", resumen.renglones_vendidos],
+    ["Faltantes confirmados", resumen.faltantes_confirmados],
+    ["No concretadas", resumen.no_ventas_confirmadas],
+    ["Pendientes de revisión", resumen.pendientes_revision],
+  ];
+  metricas.append(...conteos.map(([label, value]) =>
+    el("div", { class: "activity-count" }, el("strong", {}, String(value ?? 0)), el("span", {}, label)),
+  ));
+
+  const listaSegura = (contenedor, elementos, vacio) => {
+    if (!contenedor) return;
+    if (!Array.isArray(elementos) || !elementos.length) {
+      contenedor.append(el("p", { class: "vacio" }, vacio));
+      return;
+    }
+    contenedor.append(...elementos.map((item) => el("div", { class: "activity-report-row" },
+      el("strong", {}, `${item.codigo ? `${item.codigo} · ` : ""}${item.descripcion || item.nombre || "Artículo"}`),
+      el("span", {}, `${Number(item.cantidad) || 0} ${item.unidad || "un."}${Number(item.importe) > 0 ? ` · ${formatoPesos.format(Number(item.importe))}` : ""}`),
+    )));
+  };
+  if (vendedores && Array.isArray(resumen.por_vendedor)) {
+    vendedores.append(...resumen.por_vendedor.map((vendedor) => el("div", { class: "activity-count" },
+      el("strong", {}, vendedor.nombre || "Vendedor"),
+      el("span", {}, `${formatoPesos.format(Number(vendedor.importe) || 0)} · ${vendedor.ventas || 0} líneas vendidas · ${vendedor.faltantes || 0} faltantes · ${vendedor.no_concretadas || 0} no concretadas · ${vendedor.presupuestos || 0} pedidos de presupuesto · ${vendedor.atenciones || 0} atenciones`),
+    )));
+  }
+  if (presupuestos) {
+    if (!Array.isArray(resumen.lista_presupuestos) || !resumen.lista_presupuestos.length) {
+      presupuestos.append(el("p", { class: "vacio" }, "No se guardaron presupuestos en esta jornada."));
+    } else {
+      presupuestos.append(...resumen.lista_presupuestos.map((presupuesto) => {
+        const renglones = (presupuesto.items || []).map((item) => `${item.descripcion} × ${item.cantidad} ${item.unidad || "un."}`).join(" · ");
+        return el("div", { class: "activity-report-row" },
+          el("strong", {}, `${presupuesto.numero || "Presupuesto"}${presupuesto.cliente ? ` · ${presupuesto.cliente}` : ""}`),
+          el("span", {}, `${presupuesto.vendedor || "Vendedor"} · ${presupuesto.estado || "borrador"} · ${formatoPesos.format(Number(presupuesto.total) || 0)}${renglones ? ` · ${renglones}` : ""}`),
+        );
+      }));
+    }
+  }
+  listaSegura(vendidos, resumen.productos_vendidos, "No hubo ventas confirmadas en esta jornada.");
+  listaSegura(faltantes, resumen.productos_faltantes, "No quedaron faltantes confirmados.");
+  listaSegura(disponibles, resumen.productos_disponibles, "No se confirmó disponibilidad durante esta jornada.");
+  listaSegura(consultas, resumen.productos_consultados, "No quedaron consultas pendientes de resultado.");
+  listaSegura(noConcretadas, resumen.productos_no_concretados, "No hubo atenciones marcadas como no concretadas.");
+}
+
+async function actualizarCierreDiario() {
+  if (!modoSupabase || perfilActual?.rol !== "admin") {
+    ultimoCierreDiario = null;
+    renderCierreDiario();
+    return;
+  }
+  try {
+    ultimoCierreDiario = await supabase.loadLatestDailyClose();
+    renderCierreDiario();
+  } catch (error) {
+    const aviso = $("activity-close-status");
+    if (aviso) aviso.textContent = `No pude cargar el cierre diario: ${error?.message || "error de conexión"}`;
+  }
+}
+
+function fechaHoraObera() {
+  const partes = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date()).map((parte) => [parte.type, parte.value]));
+  return { fecha: `${partes.year}-${partes.month}-${partes.day}`, hora: Number(partes.hour), minuto: Number(partes.minute) };
+}
+
+let ultimoIntentoRefrescoCierre = 0;
+setInterval(() => {
+  if (!modoSupabase || perfilActual?.rol !== "admin" || $("app-main").hidden) return;
+  const ahora = fechaHoraObera();
+  if (ahora.hora !== 21 || ahora.minuto < 5 || ultimoCierreDiario?.fecha_operativa === ahora.fecha) return;
+  if (Date.now() - ultimoIntentoRefrescoCierre < 5 * 60_000) return;
+  ultimoIntentoRefrescoCierre = Date.now();
+  void actualizarActividadDelDia({ aviso: false });
+}, 60_000);
+
+function descargarCierreDiarioCsv() {
+  const fila = ultimoCierreDiario;
+  if (!fila?.resumen) return;
+  const resumen = fila.resumen;
+  const filas = [
+    ["FERRMEL · Cierre de mostrador", fila.fecha_operativa],
+    ["Generado", fila.cerrado_at],
+    [],
+    ["Resumen", "Cantidad / importe"],
+    ["Atenciones", resumen.atenciones],
+    ["Pedidos de presupuesto", resumen.presupuestos_solicitados],
+    ["Presupuestos guardados", resumen.presupuestos_guardados],
+    ["Consultas", resumen.consultas],
+    ["Disponibilidad confirmada", resumen.disponibilidad_confirmada],
+    ["Atenciones con venta", resumen.ventas_confirmadas],
+    ["Renglones vendidos", resumen.renglones_vendidos],
+    ["Importe confirmado", resumen.importe_confirmado],
+    ["Faltantes confirmados", resumen.faltantes_confirmados],
+    ["Atenciones sin venta", resumen.no_ventas_confirmadas],
+    ["Pendientes de revision", resumen.pendientes_revision],
+    [],
+    ["Presupuestos guardados"],
+    ["Numero", "Cliente", "Vendedor", "Estado", "Total", "Renglones"],
+    ...(resumen.lista_presupuestos || []).map((item) => [item.numero, item.cliente, item.vendedor, item.estado, item.total, (item.items || []).map((linea) => `${linea.descripcion} x ${linea.cantidad} ${linea.unidad || "un."}`).join(" | ")]),
+    [],
+    ["Vendedor", "Atenciones", "Pedidos presupuesto", "Consultas", "Ventas", "Importe", "Faltantes", "No concretadas"],
+    ...(resumen.por_vendedor || []).map((item) => [item.nombre, item.atenciones, item.presupuestos, item.consultas, item.ventas, item.importe, item.faltantes, item.no_concretadas]),
+  ];
+  for (const [titulo, lista] of [
+    ["Ventas confirmadas", resumen.productos_vendidos],
+    ["Faltantes confirmados", resumen.productos_faltantes],
+    ["Disponibilidad confirmada", resumen.productos_disponibles],
+    ["Consultas", resumen.productos_consultados],
+    ["Atenciones sin venta", resumen.productos_no_concretados],
+  ]) {
+    filas.push([], [titulo], ["Codigo", "Articulo", "Cantidad", "Unidad", "Importe"]);
+    for (const item of lista || []) filas.push([item.codigo, item.descripcion, item.cantidad, item.unidad, item.importe]);
+  }
+  const escapar = (valor) => `"${String(valor ?? "").replace(/"/g, '""')}"`;
+  const csv = `\uFEFF${filas.map((filaCsv) => filaCsv.map(escapar).join(";")).join("\r\n")}`;
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const enlace = el("a", { href: url, download: `FERRMEL-cierre-${fila.fecha_operativa}.csv` });
+  document.body.append(enlace);
+  enlace.click();
+  enlace.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function guardarActividadCompartida(entrada, data, origen) {
@@ -397,12 +575,12 @@ function setEstado(t) { $("estado").textContent = t; }
 
 // ---------- INYECTAR BOTONES: ENROLAR + MODO DUAL ----------
 const ptt = $("ptt");
-let modoAuto = false;
+  let modoAuto = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 
-const toggleDiv = el("div", { style: "display: flex; gap: 15px; justify-content: center; align-items: center; margin-bottom: 25px; padding: 12px; background: rgba(255,255,255,0.03); border-radius: 12px; border: 1px solid #333;" },
-  el("span", { style: "color: #bbb; font-weight: bold; font-size: 0.9em;" }, "👆 Modo Manual"),
-  el("input", { type: "checkbox", id: "switch-modo", style: "width: 45px; height: 25px; cursor: pointer; accent-color: #f97316;" }),
-  el("span", { style: "color: #bbb; font-weight: bold; font-size: 0.9em;" }, "🤖 Modo Inteligente (Portero)"),
+const toggleDiv = el("div", { class: "mode-switch" },
+  el("span", {}, "👆 Modo manual"),
+  el("input", { type: "checkbox", id: "switch-modo", checked: modoAuto, disabled: !(window.SpeechRecognition || window.webkitSpeechRecognition), "aria-label": "Usar modo inteligente" }),
+  el("span", {}, "🤖 Modo inteligente"),
 );
 ptt.parentNode.insertBefore(toggleDiv, ptt);
 
@@ -442,6 +620,9 @@ let ultimaVoz = 0;
 let modoAutoEnTramo = false;
 let timerFiltroAuto = null;
 let textosPendientesAuto = [];
+let colaAuto = [];
+let trabajosAuto = 0;
+const MAX_TRABAJOS_AUTO = 2;
 let descartarTramoAuto = false;
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -450,7 +631,7 @@ let textoIntermedio = "";
 let textoFinal = "";
 
 const PRODUCTOS_FERRETERIA = /\b(?:clav\w*|tarug\w*|tornill\w*|bulon\w*|tuerc\w*|arandel\w*|mader\w*|tabl\w*|mall\w*|sima|mech\w*|broc\w*|taladr\w*|amolador\w*|discos?|cement\w*|arena|piedr\w*|ladrill\w*|column\w*|hierro|varill\w*|cañ\w*|cano\w*|tub\w*|termic\w*|disyunt\w*|cabl\w*|enchuf\w*|tomacorrient\w*|lampar\w*|foc\w*|cint\w*|teflon|sellador\w*|silicon\w*|poxipol|poxiran|pintur\w*|barniz\w*|lij\w*|rodill\w*|pincel\w*|cerradur\w*|bisagr\w*|candad\w*|grifer\w*|canill\w*|flexibl\w*|manguer\w*|martill\w*|pinz\w*|sierr\w*|palas?|picos?|chap\w*|perfil\w*|alambre\w*|abrazader\w*|electrod\w*|adhesiv\w*|pegament\w*|pegapis\w*|ceramic\w*|porcelanat\w*|herramient\w*|plac\w*|machimbre|pvc|bomb\w*|inodor\w*|lavatori\w*|termofusion\w*|conector\w*|repuest\w*)\b/;
-const ACCIONES_COMERCIALES = /\b(?:presupuest\w*|cotiz\w*|consult\w*|pregunt\w*|averigu\w*|precio\w*|cuanto\s+(?:sale|cuesta|vale)|a\s+como|a\s+cuanto|me\s+(?:(?:puede|puedes|podes|podria|podrias)\s+)?vend\w*|venderme|me\s+(?:das|llevo|queda\w*|consegu\w*)|vendeme|dame|llevame|compr\w*|necesito|busco|quiero|tenes|tienen|tiene|hay|stock|disponib\w*|qued\w*|no\s+(?:hay|tenemos|me\s+queda\w*)|ofrec\w*|alternativa\w*|reserv\w*|apart\w*|pasame|agregame|anotame)\b/;
+const ACCIONES_COMERCIALES = /\b(?:presupuest\w*|cotiz\w*|consult\w*|pregunt\w*|averigu\w*|precio\w*|cuanto\s+(?:sale|cuesta|vale)|a\s+como|a\s+cuanto|me\s+(?:(?:puede|puedes|podes|podria|podrias)\s+)?vend\w*|venderme|me\s+(?:das|llevo|queda\w*|consegu\w*|sirve)|vendeme|dame|llevame|compr\w*|necesito|busco|quiero|tenes|tienen|tiene|hay|stock|disponib\w*|qued\w*|no\s+(?:hay|tenemos|me\s+queda\w*|me\s+(?:lo\s+)?llevo|lo\s+llevo|compro|me\s+sirve)|mejor\s+no|no\s+lo\s+quiero|no\s+quiero|ofrec\w*|alternativa\w*|reserv\w*|apart\w*|pasame|agregame|anotame)\b/;
 
 function pareceActividadComercial(texto) {
   const normalizado = String(texto || "")
@@ -482,8 +663,22 @@ async function procesarTextoAutoPendiente() {
     return;
   }
 
-  setEstado("Detecté una posible actividad de mostrador. Enviando solo el texto reconocido a Gemini…");
-  await enviarABackend(null, null, texto, "audio");
+  colaAuto.push(texto);
+  setEstado(`Actividad detectada. Analizando ${colaAuto.length + trabajosAuto} atención(es) en cola; el audio no se envía a Gemini.`);
+  drenarColaAuto();
+}
+
+function drenarColaAuto() {
+  while (trabajosAuto < MAX_TRABAJOS_AUTO && colaAuto.length) {
+    const texto = colaAuto.shift();
+    trabajosAuto++;
+    void enviarABackend(null, null, texto, "audio")
+      .catch(() => {})
+      .finally(() => {
+        trabajosAuto--;
+        if (colaAuto.length) drenarColaAuto();
+      });
+  }
 }
 
 function encolarTextoAuto(texto) {
@@ -940,8 +1135,8 @@ function marcar(id, valor) {
   render();
 }
 
-const CLASE_INTENCION = { FALTANTE: "i-faltante", VENTA: "i-venta", CONSULTA: "i-consulta" };
-const ETIQUETA_INTENCION = { FALTANTE: "Faltante", VENTA: "Venta", CONSULTA: "Consulta" };
+const CLASE_INTENCION = { FALTANTE: "i-faltante", VENTA: "i-venta", NO_VENTA: "i-no-venta", CONSULTA: "i-consulta" };
+const ETIQUETA_INTENCION = { FALTANTE: "Posible faltante · revisar", VENTA: "Posible venta · confirmar", NO_VENTA: "Posible atención sin venta · revisar", CONSULTA: "Consulta" };
 const COLOR_HABLANTE = { EMPLEADO: "#3b82f6", CLIENTE: "#10b981", DESCONOCIDO: "#6b7280" };
 
 function pintarItem(it) {
@@ -974,9 +1169,11 @@ function pintarItem(it) {
     el("strong", {}, String(it.producto_estandarizado ?? "")),
     el("span", {}, `× ${it.cantidad}`),
     it.medida_o_detalle ? el("span", { class: "muted" }, String(it.medida_o_detalle)) : null,
-    Number.isFinite(conf) && conf < UMBRAL_REVISAR ? el("span", { class: "revisar" }, "Revisar") : null,
+    Number.isFinite(conf) && conf < UMBRAL_REVISAR ? el("span", { class: "revisar" }, "Lectura poco clara · revisar") : null,
     alt ? el("span", { class: "linea" }, alt) : null,
-    Number.isFinite(conf) ? el("span", { class: "linea" }, `Confianza: ${Math.round(conf * 100)} %`) : null,
+    it.intencion === "VENTA" || it.intencion === "FALTANTE" || it.intencion === "NO_VENTA"
+      ? el("span", { class: "linea" }, "Clasificación preliminar: no suma a ventas ni faltantes hasta confirmarla en Actividad del día.")
+      : null,
     lineaCatalogo ? el("span", { class: "linea" }, lineaCatalogo) : null,
     it.catalogo_error ? el("span", { class: "linea" }, "No pude consultar el catálogo.") : null,
     it.intencion === "CONSULTA"
@@ -1148,6 +1345,7 @@ $("refresh-shared-data").addEventListener("click", async () => {
 });
 
 $("activity-refresh").addEventListener("click", () => actualizarActividadDelDia());
+$("activity-close-csv").addEventListener("click", descargarCierreDiarioCsv);
 
 $("form-pin").addEventListener("submit", (e) => {
   e.preventDefault();
