@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#111111">
-  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#141311">
+  <meta name="color-scheme" content="light dark">
   <title>FERRMEL · Mostrador</title>
   <style>
     :root {
@@ -124,6 +124,13 @@
     }
     @media (prefers-reduced-motion: no-preference) { #ptt { transition: box-shadow .12s, background .12s; } }
   </style>
+  <script>
+    try {
+      document.documentElement.dataset.theme = localStorage.getItem("ferrmel-theme") === "light" ? "light" : "dark";
+    } catch {
+      document.documentElement.dataset.theme = "dark";
+    }
+  </script>
   <link rel="stylesheet" href="/presupuesto.css">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -133,9 +140,13 @@
       <img src="/assets/ferrmel-logo.png" alt="FERRMEL Ferretería" class="brand-header-logo">
       <div class="brand-header-copy">
         <p class="brand-eyebrow">FERRMEL · OBERÁ</p>
-        <h1>Asistente de mostrador</h1>
+        <h1>Mostrador inteligente</h1>
         <p class="sub">Ventas, consultas y presupuestos en un solo lugar</p>
       </div>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Cambiar a modo día" aria-pressed="true" title="Cambiar a modo día">
+        <span class="theme-toggle-icon" aria-hidden="true">☀</span>
+        <span id="theme-toggle-label">Modo día</span>
+      </button>
       <span class="brand-header-tag">MOSTRADOR</span>
     </div>
     <p class="brand-instructions">Modo inteligente: tocá el botón para activar o pausar. El navegador filtra la conversación y solo envía texto de posibles ventas, consultas o presupuestos. Modo manual: mantené apretado mientras hablás.</p>

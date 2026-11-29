@@ -24,6 +24,33 @@ const PAUSA_VAD_MS = 950;
 
 const $ = (id) => document.getElementById(id);
 
+// ---------- APARIENCIA ----------
+const THEME_KEY = "ferrmel-theme";
+function aplicarTema(tema) {
+  const oscuro = tema !== "light";
+  const valor = oscuro ? "dark" : "light";
+  document.documentElement.dataset.theme = valor;
+  const boton = $("theme-toggle");
+  const etiqueta = $("theme-toggle-label");
+  const icono = document.querySelector(".theme-toggle-icon");
+  if (boton) {
+    boton.setAttribute("aria-pressed", String(oscuro));
+    boton.setAttribute("aria-label", oscuro ? "Cambiar a modo día" : "Cambiar a modo noche");
+    boton.title = oscuro ? "Cambiar a modo día" : "Cambiar a modo noche";
+  }
+  if (etiqueta) etiqueta.textContent = oscuro ? "Modo día" : "Modo noche";
+  if (icono) icono.textContent = oscuro ? "☀" : "☾";
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = oscuro ? "#141311" : "#eee9df";
+}
+
+aplicarTema(document.documentElement.dataset.theme);
+$("theme-toggle")?.addEventListener("click", () => {
+  const siguiente = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  aplicarTema(siguiente);
+  store.set(THEME_KEY, siguiente);
+});
+
 // ---------- ALMACENAMIENTO ----------
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
