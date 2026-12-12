@@ -66,6 +66,8 @@ let modoSupabase = false;
 let perfilActual = null;
 let espacioIniciado = false;
 let actividadesHoy = [];
+let actividadCargada = false;
+let solicitudActividad = 0;
 
 function cargarLog() {
   try {
@@ -122,8 +124,9 @@ async function confirmarVentaActividad(item, { completarImporte = false } = {}) 
   if (estado) estado.textContent = "Guardando la venta confirmada…";
   try {
     const resultado = await supabase.confirmActivitySaleItem(item.id, unitario);
-    await actualizarActividadDelDia({ aviso: false });
-    if (estado) {
+    const actualizado = await actualizarActividadDelDia({ aviso: false });
+    if (estado && !actualizado) estado.textContent = "Venta guardada, pero no pude refrescar la actividad. Tocá Actualizar actividad para comprobarla.";
+    if (estado && actualizado) {
       const total = Number(resultado?.total);
       estado.textContent = Number.isFinite(total)
         ? `${completarImporte ? "Importe completado" : "Venta guardada"}: ${formatoPesos.format(total)}. Se atribuyó al vendedor que atendió; el stock no cambió.`
@@ -189,6 +192,10 @@ function renderActividadDia() {
 
   if (!modoSupabase) {
     lista.append(el("p", { class: "vacio" }, "El modo piloto guarda datos solo en esta computadora. Al conectar Supabase y aplicar la migración, esta actividad se va a compartir entre vendedores."));
+    return;
+  }
+  if (!actividadCargada) {
+    lista.append(el("p", { class: "vacio" }, "La actividad del día todavía no está verificada."));
     return;
   }
   const items = actividadesHoy.flatMap((actividad) =>
@@ -357,17 +364,26 @@ async function actualizarActividadDelDia({ aviso = true } = {}) {
     renderActividadDia();
     return false;
   }
+  const solicitud = ++solicitudActividad;
+  const perfil = perfilActual;
   if (aviso && estado) estado.textContent = "Cargando la actividad compartida…";
   try {
-    actividadesHoy = await supabase.loadActivitiesToday() || [];
+    const filas = await supabase.loadActivitiesToday();
+    if (solicitud !== solicitudActividad || !supabase.hasSession() || perfil !== perfilActual) return false;
+    if (!Array.isArray(filas)) throw new Error("Respuesta inesperada de la actividad");
+    actividadesHoy = filas;
+    actividadCargada = true;
     renderActividadDia();
     await actualizarCierreDiario();
+    if (solicitud !== solicitudActividad || perfil !== perfilActual) return false;
     if (estado) estado.textContent = `Actividad visible para tu usuario: ${actividadesHoy.length} registro(s) de hoy.`;
     return true;
   } catch (error) {
+    if (solicitud !== solicitudActividad || perfil !== perfilActual) return false;
     actividadesHoy = [];
+    actividadCargada = false;
     renderActividadDia();
-    if (estado) estado.textContent = `No pude cargar la actividad. Aplicá la migración de Supabase y volvé a actualizar. ${error?.message || ""}`;
+    if (estado) estado.textContent = "No se pudo cargar la actividad. Los totales de hoy no están verificados.";
     return false;
   }
 }
@@ -562,8 +578,10 @@ async function guardarActividadCompartida(entrada, data, origen) {
     solicita_presupuesto: data.solicita_presupuesto === true,
     items,
   });
-  entrada.actividadId = guardado?.actividad_id || null;
+  if (!guardado?.actividad_id) throw new Error("El servidor no confirmó el guardado");
+  entrada.actividadId = guardado.actividad_id;
   entrada.actividadItemIds = Array.isArray(guardado?.items) ? guardado.items.map((item) => item.id) : [];
+  guardarLog();
   await actualizarActividadDelDia({ aviso: false });
 }
 
@@ -573,8 +591,8 @@ async function cambiarEstadoActividad(itemId, estadoNuevo) {
   if (estado) estado.textContent = "Guardando la confirmación…";
   try {
     await supabase.updateActivityItem(itemId, estadoNuevo);
-    await actualizarActividadDelDia({ aviso: false });
-    if (estado) estado.textContent = "Confirmación guardada según los permisos de tu cuenta.";
+    const actualizado = await actualizarActividadDelDia({ aviso: false });
+    if (estado && actualizado) estado.textContent = "Confirmación guardada según los permisos de tu cuenta.";
   } catch (error) {
     if (estado) estado.textContent = `No pude guardar el cambio: ${error?.message || "error de conexión"}`;
   }
@@ -1052,6 +1070,13 @@ function blobABase64(blob) {
 // blob = null → solo texto (formulario manual)
 async function enviarABackend(blob, mimeType, textoCrudo, origenEntrada = null) {
   const texto = String(textoCrudo || "").replace(/\s+/g, " ").trim();
+  const conservarTextoManual = () => {
+    if (blob || origenEntrada) return;
+    const campo = $("texto-manual");
+    if (campo && !campo.value.trim()) campo.value = texto;
+    const manual = $("manual");
+    if (manual) manual.open = true;
+  };
   if (!blob && texto.length < 2) return;
   if (modoSupabase && !supabase.hasSession()) {
     if (!blob) textoPendiente = texto;
@@ -1094,21 +1119,22 @@ async function enviarABackend(blob, mimeType, textoCrudo, origenEntrada = null) 
         if (!blob) textoPendiente = texto;
         mostrarPin();
       }
+      conservarTextoManual();
       setEstado(`Error del servidor (${r.status}): ${data.error || "desconocido"}${data.detalle ? " — " + data.detalle : ""}`);
       return;
     }
-    if (!Array.isArray(data.items)) { setEstado("Respuesta inesperada del servidor."); return; }
+    if (!Array.isArray(data.items)) { conservarTextoManual(); setEstado("Respuesta inesperada del servidor."); return; }
 
     const textoResultado = blob ? String(data.transcripcion || texto).trim() : texto;
     const entrada = registrar(textoResultado, data);
     let errorActividad = "";
     if (modoSupabase && (data.items.length || data.solicita_presupuesto === true)) {
       try {
-      await guardarActividadCompartida(entrada, data, origenEntrada || (blob ? "audio" : "texto"));
+        await guardarActividadCompartida(entrada, data, origenEntrada || (blob ? "audio" : "texto"));
       } catch (error) {
-        errorActividad = " No se sincronizó la actividad con Supabase; quedó en el historial de esta computadora. Revisá que esté aplicada la migración.";
+        errorActividad = " No pude confirmar el guardado compartido. El resultado quedó en el historial de esta computadora.";
         const estadoActividad = $("activity-status");
-        if (estadoActividad) estadoActividad.textContent = `No se guardó la actividad compartida: ${error?.message || "error de conexión"}`;
+        if (estadoActividad) estadoActividad.textContent = "No pude confirmar el guardado compartido. Actualizá la actividad antes de cargarla de nuevo.";
       }
     }
     const presupuestoCreado = data.solicita_presupuesto === true && crearPresupuestoDesdeIA(data.items);
@@ -1121,10 +1147,8 @@ async function enviarABackend(blob, mimeType, textoCrudo, origenEntrada = null) 
     setEstado(mensaje + errorActividad);
   } catch {
     if (!blob) {
-      $("texto-manual").value = texto;
-      const det = $("manual");
-      if (det) det.open = true;
-      setEstado("Sin conexión con el servidor. Dejé tu texto abajo para reintentar.");
+      conservarTextoManual();
+      setEstado(origenEntrada ? "Sin conexión: no se analizó esta atención del modo inteligente." : "Sin conexión con el servidor. Podés reintentar desde el modo manual.");
     } else {
       setEstado("Sin conexión con el servidor. Ese audio no se envió.");
     }
